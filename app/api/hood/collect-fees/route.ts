@@ -1,8 +1,10 @@
 import { NextResponse } from "next/server";
 import { getProject } from "@/lib/queries";
+import { projectOnChain } from "@/lib/chains/deployments";
 import { verifyCollectTx, readCollectableFees, readFeeRecipient } from "@/lib/chains/pons-fees";
 import { recordSweepToLedger, getFeeLedger } from "@/lib/fee-ledger-store";
 import { makeSplit } from "@/lib/fees";
+import { supabaseAdmin } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -22,15 +24,38 @@ export const runtime = "nodejs";
  * route only verifies and accounts for it.
  */
 
+/**
+ * The project as it exists ON HOOD. A project's flat fields describe its HOME
+ * chain — `loop`'s row is chain=solana with the Hood launch living in
+ * project_chains — so reading them directly returned chain="solana" and this
+ * route 404'd for the one project it exists for (and would have read fees for
+ * the Solana mint if it hadn't). projectOnChain flattens the Hood deployment;
+ * a project whose home already is Hood passes through unchanged.
+ */
 async function hoodProject(key: string) {
-  const p = await getProject(key);
-  if (!p || (p.chain ?? "solana") !== "hood" || !p.mint) return null;
+  const base = await getProject(key);
+  if (!base) return null;
+  const p = projectOnChain(base, "hood");
+  if ((p.chain ?? "solana") !== "hood" || !p.mint) return null;
   return p;
+}
+
+/**
+ * Insert the collect tx; true only if it's newly seen. Without a store we must
+ * NOT credit the ledger — an un-dedupable write is exactly the replay this
+ * guards against — so a missing table/config fails closed.
+ */
+async function claimCollect(txHash: string, projectKey: string, eth: number): Promise<boolean> {
+  if (!supabaseAdmin) return false;
+  const { error } = await supabaseAdmin
+    .from("hood_fee_collects")
+    .insert({ tx_hash: txHash.toLowerCase(), project_key: projectKey, eth });
+  return !error;
 }
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
-  const key = (searchParams.get("project") || "loop-hood").slice(0, 64);
+  const key = (searchParams.get("project") || "loop").slice(0, 64);
   const p = await hoodProject(key);
   if (!p) return NextResponse.json({ error: "not a live Hood project" }, { status: 404 });
 
@@ -68,7 +93,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "invalid json" }, { status: 400 });
   }
-  const key = (body.project || "loop-hood").slice(0, 64);
+  const key = (body.project || "loop").slice(0, 64);
   const txHash = (body.txHash || "").trim();
   const p = await hoodProject(key);
   if (!p) return NextResponse.json({ error: "not a live Hood project" }, { status: 404 });
@@ -89,6 +114,18 @@ export async function POST(req: Request) {
   const eth = Number(claimed.recipientWethWei) / 1e18;
   if (!(eth > 0)) {
     return NextResponse.json({ ok: true, recordedEth: 0, note: "nothing landed on the recipient" });
+  }
+  // Claim the tx BEFORE crediting. The amount can't be faked (it's re-derived
+  // from the chain), but the same real hash could be POSTed repeatedly and each
+  // replay added the same ETH to the ledger again — and this route is
+  // unauthenticated, the hash being public on-chain. The unique tx_hash makes
+  // recording idempotent.
+  const fresh = await claimCollect(txHash, key, eth);
+  if (!fresh) {
+    return NextResponse.json(
+      { ok: true, recordedEth: 0, note: "already recorded", ledger: await getFeeLedger(key) },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   }
   // Same split the Solana sweep uses — the ledger's native-unit columns hold
   // ETH for a Hood project, exactly as treasury_sol does.

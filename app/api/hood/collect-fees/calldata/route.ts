@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getProject } from "@/lib/queries";
+import { projectOnChain } from "@/lib/chains/deployments";
 import { encodeCollectFees } from "@/lib/chains/pons-fees";
 import { PONS_LOCKER } from "@/lib/chains/pons";
 
@@ -16,8 +17,13 @@ export const runtime = "nodejs";
  */
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
-  const key = (searchParams.get("project") || "loop-hood").slice(0, 64);
-  const p = await getProject(key);
+  const key = (searchParams.get("project") || "loop").slice(0, 64);
+  // Flatten to the Hood deployment: a project's flat fields describe its HOME
+  // chain, so `loop` (home = solana, Hood launch in project_chains) read as
+  // chain="solana" and 404'd — and had it not, it would have encoded the SOLANA
+  // mint into calldata for an EVM call.
+  const base = await getProject(key);
+  const p = base ? projectOnChain(base, "hood") : null;
   if (!p || (p.chain ?? "solana") !== "hood" || !p.mint) {
     return NextResponse.json({ error: "not a live Hood project" }, { status: 404 });
   }
