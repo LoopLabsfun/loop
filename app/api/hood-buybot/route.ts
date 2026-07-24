@@ -11,6 +11,7 @@ import {
 import { decodeV3Swap, isTokenZero, V3_SWAP_TOPIC0 } from "@/lib/chains/pons-pool";
 import { getPonsPool } from "@/lib/chains/pons-market";
 import { PONS_PAIR_TOKEN } from "@/lib/chains/pons";
+import { getEthUsd } from "@/lib/price";
 import { sendTelegramMessage } from "@/lib/telegram-send";
 import { supabaseAdmin } from "@/lib/supabase";
 
@@ -34,7 +35,8 @@ export const runtime = "nodejs";
  *
  * Env: NEXT_PUBLIC_HOOD_LOOP_MINT, NEXT_PUBLIC_HOOD_LAUNCHER_ADDRESS (only for
  * the launcher fallback), TELEGRAM_BOT_TOKEN, TELEGRAM_GROUP_CHAT_ID,
- * TELEGRAM_BUYS_THREAD_ID (opt), HOOD_ETH_USD (opt, to show $), and
+ * TELEGRAM_BUYS_THREAD_ID (opt), HOOD_ETH_USD (opt fallback — the live price
+ * feed is preferred), and
  * CRON_SECRET/COMPUTE_INGEST_SECRET to auth.
  */
 
@@ -123,7 +125,12 @@ async function handle(req: Request) {
   const launcher = hoodLauncherAddress();
   const chatId = (process.env.TELEGRAM_GROUP_CHAT_ID || "").trim();
   const threadId = Number(process.env.TELEGRAM_BUYS_THREAD_ID) || undefined;
-  const ethUsd = Number(process.env.HOOD_ETH_USD) || null;
+  // Price the alerts from the LIVE ETH/USD the token page already uses, not a
+  // static env var: a hardcoded price silently drifts from reality forever, and
+  // leaving it unset (the state at launch) means every buy alert ships with no
+  // dollar amount at all. HOOD_ETH_USD stays as a manual fallback for when the
+  // price feed is unreachable.
+  const ethUsd = (await getEthUsd().catch(() => 0)) || Number(process.env.HOOD_ETH_USD) || null;
   if (!token || !chatId) {
     return NextResponse.json({ ok: true, skipped: "hood buybot not configured", posted: 0 });
   }

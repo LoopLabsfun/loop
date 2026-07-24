@@ -1023,3 +1023,15 @@ alter table public.treasury_checks add column if not exists rewarded_at timestam
 -- No anon insert policy on projects → only the service-role launch script can
 -- create a project. Reopen with a hardened insert policy for the public phase.
 -- (Intentionally no "anon can launch" policy is created above.)
+
+-- ── hood_buys — dedupe store for the Hood buy-alert bot ─────────────────────
+-- One row per posted buy tx; the unique tx_hash makes the poll idempotent, so
+-- the cron can re-scan an overlapping block window without double-posting.
+-- Without this table claimBuy() fails on every insert and the bot decodes buys
+-- correctly then posts NOTHING — a silent failure exactly at launch.
+create table if not exists public.hood_buys (
+  tx_hash    text primary key,
+  posted_at  timestamptz not null default now()
+);
+-- Service-role only (the cron writes with the service key). No public access.
+alter table public.hood_buys enable row level security;
