@@ -158,6 +158,12 @@ export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; o
 
   // Wallet is identity here: you sign the pre-launch and the welcome DM is sent to
   // your wallet. So gate the form behind a connect.
+  //
+  // On Hood this needs saying out loud. The header switch is on Robinhood Chain,
+  // the user very likely has MetaMask connected — and we still open the SOLANA
+  // wallet modal. That reads as a bug unless we explain the split: the Loop
+  // ACCOUNT (your spot in line, your welcome DM) is Solana-keyed today, while the
+  // PROJECT still launches on Hood. Saying nothing is what made this look broken.
   if (!wallet.connected || !wallet.address) {
     return (
       <div className="flex flex-col gap-[14px] text-center">
@@ -165,11 +171,22 @@ export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; o
           Connect a wallet to draft your project — name it, set its token, tell the
           agent what to build. Your wallet is your spot in line.
         </p>
+        {chain === "hood" && (
+          <div className="rounded-[10px] border border-line-3 bg-surface-2 px-3 py-[10px] text-left">
+            <p className="text-[12px] text-muted leading-[1.5] m-0">
+              Drafting for <span className="text-ink font-medium">Robinhood Chain</span>,
+              but the wallet below is a <span className="text-ink font-medium">Solana</span> one
+              — that&apos;s your Loop account (your spot in line and where the
+              welcome DM lands). Your project still launches on Hood, from your
+              EVM wallet, when the factory opens.
+            </p>
+          </div>
+        )}
         <button
           onClick={() => wallet.connect()}
           className="font-display font-semibold text-[15px] py-[13px] rounded-[12px] bg-accent text-white hover:bg-accent-d transition-colors"
         >
-          Connect wallet to pre-launch
+          Connect {chain === "hood" ? "a Solana wallet" : "wallet"} to pre-launch
         </button>
       </div>
     );
