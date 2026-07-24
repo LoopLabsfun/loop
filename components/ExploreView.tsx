@@ -5,6 +5,7 @@ import Link from "next/link";
 import { SiteHeader } from "./SiteHeader";
 import { useChain } from "@/lib/chains/chain-context";
 import { chainsOf } from "@/lib/chains/deployments";
+import { chainInfo } from "@/lib/chains/registry";
 import type { Chain } from "@/lib/chains/types";
 import { agentRunState } from "@/lib/budget";
 import type { Project } from "@/lib/types";
@@ -81,7 +82,13 @@ export function ExploreView({ projects }: { projects: Project[] }) {
               <span className="font-mono text-[11px] text-faint">{showProjects.length}</span>
             </div>
             {showProjects.length === 0 ? (
-              <Muted>{searching ? "Searching…" : "No matching projects."}</Muted>
+              <Muted>
+                {searching
+                  ? "Searching…"
+                  : results
+                  ? "No matching projects."
+                  : `No projects on ${chainInfo(chain).label} yet — switch the chain in the nav.`}
+              </Muted>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {showProjects.map((p) => (
