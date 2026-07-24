@@ -12,6 +12,7 @@ import {
 import { brainMode, buildPathReadiness, enqueueSdkSession } from "@/lib/agent-session-enqueue";
 import { sendDailyDigest } from "@/lib/agent-daily-digest";
 import { canAffordTick } from "@/lib/budget";
+import { hoodFeeCycleArmed } from "@/lib/chains/hood-fee-cycle";
 import { creditBalanceUsd } from "@/lib/compute-rail";
 import { getComputeLedger } from "@/lib/compute-ledger-store";
 import { secretsMatch } from "@/lib/api-auth";
@@ -545,6 +546,44 @@ export async function GET(req: Request) {
     feeDistribution = { sent, total, note: `distributed across ${distributeKeys.length} project(s)` };
   }
 
+  // HOOD self-funding loop — the Robinhood Chain counterpart of the claim +
+  // distribute pass above. Fees accrue in the Pons locker's LP position, and the
+  // agent collects them ITSELF: the deployer pointed the locker at the agent
+  // wallet with setFeeRedirect, which is what makes the agent an authorised
+  // caller. Fees arrive as WETH, so the cycle also unwraps enough to keep paying
+  // its own gas — otherwise it strands its fees one collect at a time.
+  //
+  // Disarmed unless HOOD_FEE_CYCLE=1, and it stands down loudly (rather than
+  // broadcasting a doomed tx) when the redirect hasn't been set or the agent
+  // can't afford gas. Never fatal to the tick.
+  let hoodFeeCycle: { skipped: string | null; note: string } | undefined;
+  if (hoodFeeCycleArmed()) {
+    try {
+      const { deploymentOn } = await import("@/lib/chains/deployments");
+      const { getHoodAgentWallet } = await import("@/lib/chains/hood-agent-wallet");
+      const { runHoodFeeCycle } = await import("@/lib/chains/hood-fee-cycle-exec");
+      for (const p of all) {
+        const hood = deploymentOn(p, "hood");
+        if (!hood?.mint) continue;
+        const w = await getHoodAgentWallet(p.key);
+        if (!w?.id || !w.address) continue;
+        const r = await runHoodFeeCycle({
+          token: hood.mint,
+          agentWalletId: w.id,
+          agentAddress: w.address,
+        });
+        hoodFeeCycle = { skipped: r.skipped, note: r.note };
+        if (!r.skipped || r.skipped !== "nothing-accrued") {
+          console.log(`[hood-fee-cycle] ${JSON.stringify({ key: p.key, ...r })}`);
+        }
+      }
+    } catch (e) {
+      console.error(
+        `[hood-fee-cycle] ${JSON.stringify({ error: e instanceof Error ? e.message : "cycle failed" })}`
+      );
+    }
+  }
+
   // Native fee-sharing payout (pump.fun's own on-chain split, lib/pump-fee-sharing.ts):
   // every project that opted in at mint gets its accrued creator-vault fees paid
   // out EXACTLY to founder/agent/platform by the pump program itself — no shared-
@@ -593,6 +632,7 @@ export async function GET(req: Request) {
       results,
       ...(feeClaim ? { feeClaim } : {}),
       ...(feeDistribution ? { feeDistribution } : {}),
+      ...(hoodFeeCycle ? { hoodFeeCycle } : {}),
       ...(feeSharingDistribution ? { feeSharingDistribution } : {}),
     },
     { headers: { "Cache-Control": "no-store" } }
