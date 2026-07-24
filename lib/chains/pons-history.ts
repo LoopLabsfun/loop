@@ -176,6 +176,60 @@ interface RpcSwapLog extends RawLog {
 }
 
 /**
+ * Every Swap log for `pool` between two blocks, splitting the range only when
+ * the node refuses it.
+ *
+ * The timeframes here ask for very wide ranges (~540k blocks for 1H, millions
+ * for 1D/ALL, because Robinhood mints 10 blocks a second), and eth_getLogs
+ * rejects a query whose result set exceeds 10k or that takes too long. A single
+ * request therefore worked on a quiet token and returned NOTHING on a busy one —
+ * an empty chart exactly at a launch pump, when the market is most worth
+ * looking at.
+ *
+ * Divide and conquer keeps both cases cheap: one request when the range is
+ * accepted (the common case), halving only the sub-ranges that are refused, so
+ * cost scales with actual trading density rather than with the span. The
+ * request budget bounds the worst case; whatever was read by then is still
+ * charted, which degrades far better than returning nothing.
+ */
+const MAX_LOG_REQUESTS = 24;
+/** Below this a refusal can't be about size — stop splitting and give up. */
+const MIN_SPLIT_BLOCKS = 2_000;
+
+async function readSwapLogs(pool: string, from: number, to: number): Promise<RpcSwapLog[]> {
+  const out: RpcSwapLog[] = [];
+  const stack: [number, number][] = [[from, to]];
+  let requests = 0;
+  while (stack.length && requests < MAX_LOG_REQUESTS) {
+    const [lo, hi] = stack.pop()!;
+    if (lo > hi) continue;
+    requests++;
+    const logs = await rpc<RpcSwapLog[]>("eth_getLogs", [
+      {
+        address: pool,
+        topics: [V3_SWAP_TOPIC0],
+        fromBlock: "0x" + lo.toString(16),
+        toBlock: "0x" + hi.toString(16),
+      },
+    ]);
+    if (logs) {
+      out.push(...logs);
+      continue;
+    }
+    // Refused (too many results / timed out). Split, unless already small —
+    // then it's a real RPC failure, not a size problem.
+    if (hi - lo < MIN_SPLIT_BLOCKS) continue;
+    const mid = Math.floor((lo + hi) / 2);
+    // Push the older half first so the newer half is processed next: if the
+    // budget runs out, we keep the most RECENT swaps, which is what the chart
+    // and the trades list actually show.
+    stack.push([lo, mid]);
+    stack.push([mid + 1, hi]);
+  }
+  return out;
+}
+
+/**
  * Read + price a Pons pool's swaps over the most recent `spanBlocks`, oldest→
  * newest. Returns [] on any failure (no pool yet, RPC down, decode miss).
  */
@@ -187,12 +241,9 @@ async function readSwaps(token: string, ethUsd: number, spanBlocks: number): Pro
   if (!latestHex) return [];
   const latest = Number(BigInt(latestHex));
   const from = Math.max(0, latest - spanBlocks);
-  const fromHex = "0x" + from.toString(16);
 
-  const logs = await rpc<RpcSwapLog[]>("eth_getLogs", [
-    { address: pool, topics: [V3_SWAP_TOPIC0], fromBlock: fromHex, toBlock: "latest" },
-  ]);
-  if (!logs?.length) return [];
+  const logs = await readSwapLogs(pool, from, latest);
+  if (!logs.length) return [];
 
   const isToken0 = isTokenZero(token, PONS_PAIR_TOKEN);
   const decoded = logs
