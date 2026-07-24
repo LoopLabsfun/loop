@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getProjects } from "@/lib/queries";
 import { searchPeople } from "@/lib/social";
+import { chainsOf } from "@/lib/chains/deployments";
 import { isSolanaAddress } from "@/lib/api-guards";
 import { verifyUserToken, USER_COOKIE } from "@/lib/user-session";
 import { limited } from "@/lib/rate-limit";
@@ -25,7 +26,12 @@ export async function GET(req: Request) {
   const projects = allProjects
     .filter((p) => p.name.toLowerCase().includes(lc) || p.ticker.toLowerCase().includes(lc) || p.key.toLowerCase().includes(lc))
     .slice(0, 8)
-    .map((p) => ({ key: p.key, name: p.name, ticker: p.ticker, marketCap: p.marketCap, official: p.official }));
+    // `chains` travels with each hit so Explore can filter by the active chain
+    // without a second round-trip. A project live on both appears under both.
+    .map((p) => ({
+      key: p.key, name: p.name, ticker: p.ticker, marketCap: p.marketCap, official: p.official,
+      chains: chainsOf(p),
+    }));
 
   // A pasted wallet with no profile still resolves to its (empty) profile page.
   if (isSolanaAddress(q) && !people.some((u) => u.wallet === q)) {

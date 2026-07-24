@@ -158,7 +158,11 @@ function ProjectCard({
   return (
     <button
       onClick={onClick}
-      className={`text-left bg-surface rounded-[16px] overflow-hidden relative cursor-pointer transition-shadow hover:shadow-[0_12px_28px_-14px_rgba(22,19,26,0.18)] ${
+      // `flex flex-col` is load-bearing, not styling: a <button> lays its content
+      // out in an anonymous box the UA centres vertically, so in a grid row sized
+      // by the TALLEST card every shorter card floated its banner ~13px down from
+      // the top edge (19px for the official card). Measured live before/after.
+      className={`flex flex-col text-left bg-surface rounded-[16px] overflow-hidden relative cursor-pointer transition-shadow hover:shadow-[0_12px_28px_-14px_rgba(22,19,26,0.18)] ${
         p.official
           ? "border-[1.5px] border-accent-300"
           : "border border-line-2"

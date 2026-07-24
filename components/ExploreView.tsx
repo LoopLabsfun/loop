@@ -3,21 +3,26 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { SiteHeader } from "./SiteHeader";
-import { FollowButton } from "./FollowButton";
-import { useWallet } from "@/lib/wallet";
+import { useChain } from "@/lib/chains/chain-context";
+import { chainsOf } from "@/lib/chains/deployments";
+import type { Chain } from "@/lib/chains/types";
 import { agentRunState } from "@/lib/budget";
-import { shortAddr } from "@/lib/format";
 import type { Project } from "@/lib/types";
-import type { SocialUser } from "@/lib/social";
 
-type ProjectLite = { key: string; name: string; ticker: string; marketCap: string; official: boolean };
+type ProjectLite = {
+  key: string; name: string; ticker: string; marketCap: string; official: boolean;
+  /** Chains this project is deployed on — a project live on both appears under both. */
+  chains: Chain[];
+};
 
-// Explore — a discovery surface (not a ranking): search across projects + people,
-// or browse every live project and recently-joined people to follow.
-export function ExploreView({ projects, people }: { projects: Project[]; people: SocialUser[] }) {
-  const wallet = useWallet();
+// Explore — a discovery surface (not a ranking): search projects, or browse every
+// project live on the chain the header is set to. Chain-scoped like the landing
+// grid: a Hood visitor browsing "Explore" should see what they can actually
+// trade on Hood, not a mixed list where half the results lead to another chain.
+export function ExploreView({ projects }: { projects: Project[] }) {
+  const { chain } = useChain();
   const [q, setQ] = useState("");
-  const [results, setResults] = useState<{ projects: ProjectLite[]; people: SocialUser[] } | null>(null);
+  const [results, setResults] = useState<{ projects: ProjectLite[] } | null>(null);
   const [searching, setSearching] = useState(false);
 
   // Debounced search — under 2 chars falls back to the browse view.
@@ -33,7 +38,7 @@ export function ExploreView({ projects, people }: { projects: Project[]; people:
         const r = await fetch(`/api/search?q=${encodeURIComponent(term)}`);
         setResults(await r.json());
       } catch {
-        setResults({ projects: [], people: [] });
+        setResults({ projects: [] });
       } finally {
         setSearching(false);
       }
@@ -41,10 +46,16 @@ export function ExploreView({ projects, people }: { projects: Project[]; people:
     return () => clearTimeout(t);
   }, [q]);
 
-  const browseProjects: ProjectLite[] = projects.map((p) => ({ key: p.key, name: p.name, ticker: p.ticker, marketCap: p.marketCap, official: p.official }));
+  const browseProjects: ProjectLite[] = projects.map((p) => ({
+    key: p.key, name: p.name, ticker: p.ticker, marketCap: p.marketCap, official: p.official,
+    chains: chainsOf(p),
+  }));
+  // Agent state is per PROJECT, not per chain (one agent, N chains), so it is
+  // keyed off the unfiltered list and stays correct on either chain.
   const stateOf = new Map<string, ReturnType<typeof agentRunState>>(projects.map((p) => [p.key, agentRunState(p)]));
-  const showProjects = results ? results.projects : browseProjects;
-  const showPeople = results ? results.people : people;
+  const showProjects = (results ? results.projects : browseProjects).filter((p) =>
+    p.chains.includes(chain)
+  );
 
   return (
     <div className="min-h-screen">
@@ -53,11 +64,11 @@ export function ExploreView({ projects, people }: { projects: Project[]; people:
       <main className="max-w-[1080px] mx-auto px-6 sm:px-8 py-7 flex flex-col gap-6">
         <div>
           <h1 className="font-display font-bold text-[24px] tracking-[-0.02em] m-0">Explore</h1>
-          <p className="text-[13px] text-muted mt-1 mb-3">Search projects, people, and wallets — or browse what&apos;s on Loop.</p>
+          <p className="text-[13px] text-muted mt-1 mb-3">Search by name or ticker — or browse every project live on this chain.</p>
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search by name, @username, ticker, or wallet…"
+            placeholder="Search by project name or ticker…"
             className="loop-input"
           />
         </div>
@@ -81,22 +92,6 @@ export function ExploreView({ projects, people }: { projects: Project[]; people:
           </section>
         )}
 
-        {/* People */}
-        <section>
-          <div className="flex items-baseline justify-between mb-3">
-            <h2 className="font-display font-semibold text-[16px] m-0">People</h2>
-            <span className="font-mono text-[11px] text-faint">{showPeople.length}</span>
-          </div>
-          {showPeople.length === 0 ? (
-            <Muted>{results ? (searching ? "Searching…" : "No matching people.") : "No profiles yet — be the first to set one up."}</Muted>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {showPeople.map((u) => (
-                <PersonCard key={u.wallet} u={u} />
-              ))}
-            </div>
-          )}
-        </section>
       </main>
     </div>
   );
@@ -125,28 +120,6 @@ function ProjectCard({ p, state }: { p: ProjectLite; state?: "pre-launch" | "asl
         {state && <StateDot state={state} />}
       </div>
     </Link>
-  );
-}
-
-function PersonCard({ u }: { u: SocialUser }) {
-  return (
-    <div className="bg-surface border border-line-2 rounded-[16px] p-4 flex items-center gap-[11px]">
-      <Link href={`/u/${u.wallet}`} className="flex items-center gap-[11px] min-w-0 flex-1 group">
-        {u.avatarUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={u.avatarUrl} alt="" className="w-[40px] h-[40px] rounded-[12px] object-cover border border-line-2 flex-none" />
-        ) : (
-          <span className="w-[40px] h-[40px] rounded-[12px] bg-accent-tint border border-accent-tint-border flex items-center justify-center font-display font-bold text-[16px] text-accent-text flex-none">
-            {(u.displayName || u.wallet).slice(0, 1).toUpperCase()}
-          </span>
-        )}
-        <div className="min-w-0">
-          <div className="text-[13.5px] font-medium truncate group-hover:text-accent-text transition-colors">{u.displayName || shortAddr(u.wallet)}</div>
-          <div className="font-mono text-[11px] text-faint truncate">{shortAddr(u.wallet)}</div>
-        </div>
-      </Link>
-      <FollowButton target={u.wallet} following={u.youFollow} size="sm" />
-    </div>
   );
 }
 

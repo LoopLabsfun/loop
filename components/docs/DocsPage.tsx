@@ -211,14 +211,15 @@ export function DocsPage() {
             </P>
             <Table
               rows={[
-                ["Buyback of $LOOP", "90%"],
-                ["Operations — DexScreener (marketing) + Claude API (compute)", "10%"],
+                ["Agent — compute, tools, and everything it ships", "65%"],
+                ["Founder", "30%"],
+                ["Loop platform", "5%"],
               ]}
             />
             <Callout>
-              The treasury, every claim, and every buyback are real on-chain
-              transactions — the figures on the homepage and the project page are
-              read live from Solana, not a stored snapshot.
+              The treasury and every claim are real on-chain transactions — the
+              figures on the homepage and the project page are read live from the
+              chain, not a stored snapshot.
             </Callout>
           </Section>
 
@@ -301,11 +302,11 @@ export function DocsPage() {
             />
             <Faq
               q="Why pay-to-launch instead of a LOOP stake?"
-              a="A stake-to-publish toll blocks newcomers — you'd have to buy LOOP before you could even launch. Pay-to-launch keeps Loop open to anyone: the pump.fun curve buy is the cost and seeds the treasury. LOOP stays useful as governance + a compute boost, and the governed treasury funds holder-voted buybacks — value tied to ecosystem growth, without a gate."
+              a="A stake-to-publish toll blocks newcomers — you'd have to buy LOOP before you could even launch. Pay-to-launch keeps Loop open to anyone: the pump.fun curve buy is the cost and seeds the treasury. LOOP stays useful as governance + a compute boost, and the governed treasury is spent on what holders vote for — value tied to ecosystem growth, without a gate."
             />
             <Faq
               q="Which chains and launchpads?"
-              a="Dual-chain: Solana (via Pump.fun) and Robinhood Chain — 'Hood' — via Loop's own bonding-curve launcher (the header switch picks the active chain; $LOOP is relaunching there). More launchpads (Bags, Believe, Bonk, LaunchLab, Meteora) over time."
+              a="Dual-chain: Solana (via Pump.fun) and Robinhood Chain — 'Hood' — via Pons, the chain's own launchpad. The header switch picks the active chain. A Pons launch pairs the token against WETH on Uniswap v3 and locks the liquidity permanently, so the position keeps earning fees for the treasury. More launchpads (Bags, Believe, Bonk, LaunchLab, Meteora) over time."
             />
             <Faq
               q="What is the Compute pool?"

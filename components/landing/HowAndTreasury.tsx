@@ -2,6 +2,7 @@
 
 import { Fragment } from "react";
 import { useLiveTreasury } from "@/lib/useLiveTreasury";
+import { useChain } from "@/lib/chains/chain-context";
 import { useInspector } from "@/lib/inspector";
 import { parseSolPerDay } from "@/lib/economics";
 import { sol, shortAge, usd } from "@/lib/format";
@@ -77,6 +78,7 @@ export function HowAndTreasury({
   agentLive?: boolean;
 }) {
   const { inspect } = useInspector();
+  const { chain } = useChain();
   // Live on-chain treasury — the SAME source the token page uses (coherence): the
   // SOL balance, the treasury's $LOOP holdings, total $ value, the live token
   // price, and the real recent SOL inflows (pump.fun claims live here now).
@@ -200,7 +202,9 @@ export function HowAndTreasury({
         <div className="grid grid-cols-2 gap-4 flex-1">
           <div>
             <div className="text-[12px] text-faint mb-[10px]">
-              Recent Claims · Pump.fun
+              {/* The launchpad the claims actually come from, per chain — a Hood
+                  token's fees are collected from the Pons locker, never pump.fun. */}
+              Recent Claims · {chain === "hood" ? "Pons" : "Pump.fun"}
             </div>
             {t.claims.length === 0 ? (
               <div className="text-[12px] text-faint">

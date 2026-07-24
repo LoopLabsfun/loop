@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata, Viewport } from "next";
 import { Space_Grotesk, IBM_Plex_Mono } from "next/font/google";
 import { WalletProvider } from "@/lib/wallet";
@@ -5,6 +6,7 @@ import { NetworkProvider } from "@/lib/network";
 import { ChainProvider } from "@/lib/chains/chain-context";
 import { PrivyAuthProvider } from "@/lib/privy";
 import { SessionSync } from "@/components/SessionSync";
+import { ChainFromUrl } from "@/components/ChainFromUrl";
 import { SITE_URL } from "@/lib/site";
 import { EXTERNAL_LINKS } from "@/lib/links";
 import { Analytics } from "@vercel/analytics/next";
@@ -147,6 +149,11 @@ export default function RootLayout({
             <PrivyAuthProvider>
               <WalletProvider>
                 <SessionSync />
+                {/* useSearchParams needs a Suspense boundary in the app router;
+                    it renders nothing, so the fallback is deliberately null. */}
+                <Suspense fallback={null}>
+                  <ChainFromUrl />
+                </Suspense>
                 {children}
               </WalletProvider>
             </PrivyAuthProvider>
