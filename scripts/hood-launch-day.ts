@@ -21,6 +21,10 @@
 //   set -a; source .env.local; set +a
 //   NODE_OPTIONS="--conditions=react-server" npx tsx scripts/hood-launch-day.ts \
 //     ~/Desktop/dev/loop-private-notes/hood-launch-day.config.json [--tx 0x…]
+//
+//   --dry-run  répète tout le preflight (Pons ouvert, fee live, feeWallet,
+//              keystore == trésor, solde, thread, réseaux) puis s'arrête AVANT
+//              de signer quoi que ce soit. À lancer d'abord, toujours.
 // ─────────────────────────────────────────────────────────────────────────────
 import fs from "fs";
 import path from "path";
@@ -80,6 +84,8 @@ interface State {
 const RPC = process.env.HOOD_RPC_URL || "https://rpc.mainnet.chain.robinhood.com";
 const configPath = process.argv[2];
 const txFlag = (() => { const i = process.argv.indexOf("--tx"); return i > 0 ? process.argv[i + 1] : undefined; })();
+/** Rehearsal: run every preflight check, then stop before spending anything. */
+const dryRun = process.argv.includes("--dry-run");
 
 const step = (n: number | string, label: string) => console.log(`\n━━━ ${n}. ${label} ━━━`);
 const ok = (m: string) => console.log(`  ✅ ${m}`);
@@ -160,6 +166,20 @@ function pause(msg: string): Promise<void> {
     }
     ok(`trésor financé: ${Number(bal) / 1e18} ETH`);
   } else info("launch déjà fait (--tx/state) — solde non vérifié");
+
+  // Rehearsal stop. Everything above is read-only, so --dry-run proves the whole
+  // configuration — Pons open, live fee, feeWallet, keystore == treasury,
+  // balance, thread, socials — without signing or spending. Without it the only
+  // way to find a bad config was to run the real, irreversible launch.
+  if (dryRun) {
+    console.log(`\n✅ DRY-RUN OK — tout est prêt, rien n'a été dépensé.
+  token     ${cfg.token.name} (${cfg.token.symbol})
+  feeWallet ${cfg.token.feeWallet}  ← reçoit le dev-buy ET toutes les fees futures
+  value     ${Number(valueWei) / 1e18} ETH (fee ${Number(feeWei) / 1e18} + dev-buy ${cfg.devBuyEth})
+  thread    ${thread.length} tweets
+  Relance SANS --dry-run pour lancer pour de vrai.\n`);
+    process.exit(0);
+  }
 
   // ── 2. LAUNCH ───────────────────────────────────────────────────────────
   step(2, "LAUNCH sur Pons");

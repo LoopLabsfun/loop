@@ -69,14 +69,25 @@ export async function GET(req: Request) {
   // treasury, since the treasury sent the launch. Surface the effective one.
   const zero = "0x0000000000000000000000000000000000000000";
   const effectiveRecipient = !recipient || recipient === zero ? treasury : recipient;
+  // Two destinations are legitimate. Launch sets the recipient to the treasury,
+  // then the autonomy step (setFeeRedirect) points it at the AGENT wallet so the
+  // agent funds itself — the intended end state. Reporting only "is it the
+  // treasury" made that success look like a misconfiguration, and the token page
+  // showed a permanent "fees are not going to the treasury" warning to everyone.
+  const agent = p.agentWallet ?? "";
+  const same = (a: string, b: string) => Boolean(a && b) && a.toLowerCase() === b.toLowerCase();
+  const isTreasury = same(effectiveRecipient, treasury);
+  const isAgent = same(effectiveRecipient, agent);
   return NextResponse.json(
     {
       projectKey: key,
       token: p.mint,
       treasury,
+      agentWallet: agent || null,
       feeRecipient: effectiveRecipient,
-      routedToTreasury:
-        Boolean(treasury) && effectiveRecipient.toLowerCase() === treasury.toLowerCase(),
+      /** Where the creator share lands: ours (treasury/agent) or a stranger. */
+      recipientRole: isTreasury ? "treasury" : isAgent ? "agent" : "other",
+      routedToTreasury: isTreasury,
       protocolPct: fees?.protocolPct ?? null,
       collectableWei: fees ? fees.wethWei.toString() : "0",
       treasuryEth: fees ? Number(fees.treasuryWethWei) / 1e18 : 0,

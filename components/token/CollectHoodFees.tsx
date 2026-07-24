@@ -19,6 +19,8 @@ interface FeeStatus {
   treasury: string;
   feeRecipient: string;
   routedToTreasury: boolean;
+  /** "treasury" | "agent" (both ours) | "other" (a stranger — the real alarm). */
+  recipientRole?: "treasury" | "agent" | "other";
   protocolPct: number | null;
   treasuryEth: number;
 }
@@ -110,9 +112,17 @@ export function CollectHoodFees({ projectKey }: { projectKey: string }) {
           {busy ? "Collecting…" : "Collect fees"}
         </button>
       </div>
-      {!status.routedToTreasury && (
+      {/* The agent being the recipient is the DESIGNED end state (the autonomy
+          step redirects fees to it), so it is stated, not warned about. Only a
+          recipient that is neither the treasury nor the agent is an alarm. */}
+      {status.recipientRole === "agent" && (
+        <p className="font-mono text-[11px] text-faint mt-2 mb-0">
+          fees route to the agent wallet — it funds itself
+        </p>
+      )}
+      {status.recipientRole === "other" && (
         <p className="font-mono text-[11px] text-warn mt-2 mb-0">
-          ⚠ fees route to {status.feeRecipient.slice(0, 6)}…{status.feeRecipient.slice(-4)}, not the treasury
+          ⚠ fees route to {status.feeRecipient.slice(0, 6)}…{status.feeRecipient.slice(-4)}, neither the treasury nor the agent
         </p>
       )}
       {note && <p className="font-mono text-[11px] text-pos mt-2 mb-0">{note}</p>}
