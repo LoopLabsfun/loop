@@ -8,6 +8,7 @@
 //                  (interactive password prompt — the key never touches this
 //                  process). --tx <hash> skips this if already launched.
 //   3. VERIFY      token + pool re-derived from the chain (never trusted)
+//   3b. AUTONOMY   setFeeRedirect → agent wallet, so it can collect its own fees
 //   4. SITE        project_chains(loop,hood) row + NEXT_PUBLIC_HOOD_LOOP_MINT + deploy
 //   5. PAUSE       founder does the REAL test swap on the page (Enter to go on)
 //   6. X THREAD    image + quote-tweet + replies; tweet 1 URL captured
@@ -30,9 +31,11 @@ import {
   encodeLaunchToken,
   launchValueWei,
   PONS_FACTORY,
+  PONS_LOCKER,
   type PonsTokenParams,
 } from "../lib/chains/pons";
 import { readLaunchFeeWei, readLaunchEnabled, verifyPonsLaunchTx } from "../lib/chains/pons-launch";
+import { readFeeRecipient } from "../lib/chains/pons-fees";
 import { sendTweet, uploadTweetMedia, isXConfigured } from "../lib/x-send";
 import { sendTelegramMessage, isTelegramConfigured } from "../lib/telegram-send";
 import { isDiscordBotConfigured, findChannelId, postToChannel } from "../lib/discord-bot";
@@ -63,6 +66,8 @@ interface State {
   txHash?: string;
   token?: string;
   pool?: string;
+  /** setFeeRedirect(token, agent) landed — the step that makes Hood autonomous. */
+  redirectDone?: boolean;
   siteDone?: boolean;
   /** Tweet ids posted so far, in order — so a mid-thread failure resumes from
    *  the next tweet instead of re-posting the ones already public. */
@@ -76,7 +81,7 @@ const RPC = process.env.HOOD_RPC_URL || "https://rpc.mainnet.chain.robinhood.com
 const configPath = process.argv[2];
 const txFlag = (() => { const i = process.argv.indexOf("--tx"); return i > 0 ? process.argv[i + 1] : undefined; })();
 
-const step = (n: number, label: string) => console.log(`\n━━━ ${n}. ${label} ━━━`);
+const step = (n: number | string, label: string) => console.log(`\n━━━ ${n}. ${label} ━━━`);
 const ok = (m: string) => console.log(`  ✅ ${m}`);
 const info = (m: string) => console.log(`  · ${m}`);
 const warn = (m: string) => console.log(`  ⚠️  ${m}`);
@@ -200,6 +205,44 @@ function pause(msg: string): Promise<void> {
   }
   ok(`token $LOOP (Hood): ${state.token}`);
   ok(`pool: ${state.pool ?? "(à retrouver plus tard)"} · feeWallet = ${cfg.token.feeWallet} ✓`);
+
+  // ── 3b. AUTONOMY ────────────────────────────────────────────────────────
+  // Point the locker's fee recipient at the AGENT wallet. This is the single
+  // step that makes the Hood side self-funding: `collectFees` only authorises
+  // owner | deployer | recipient | feeCollectors, and setFeeCollector is
+  // onlyOwner (Pons) — so the agent can collect its own fees ONLY by being the
+  // recipient. Without this the cron's fee cycle stands down forever with
+  // "not-recipient". Callable by the deployer, which is the keystore we just
+  // signed the launch with. Reversible: the deployer can re-point it any time.
+  step("3b", "AUTONOMIE (setFeeRedirect → agent)");
+  if (!cfg.agentWallet) {
+    warn("config.agentWallet absent — les fees resteront collectables par le trésor UNIQUEMENT (pas d'agent autonome sur Hood).");
+  } else if (state.redirectDone) {
+    info("déjà fait");
+  } else {
+    const rdata =
+      "0x4d133a6d" +
+      state.token!.replace(/^0x/, "").toLowerCase().padStart(64, "0") +
+      cfg.agentWallet.replace(/^0x/, "").toLowerCase().padStart(64, "0");
+    const rr = spawnSync(
+      "cast",
+      ["send", PONS_LOCKER, rdata, "--account", cfg.castAccount, "--rpc-url", RPC, "--json"],
+      { stdio: ["inherit", "pipe", "inherit"], encoding: "utf8" }
+    );
+    if (rr.status !== 0) {
+      warn(`setFeeRedirect a échoué — l'agent ne pourra pas collecter seul. Relance ce script pour réessayer.\n${(rr.stdout ?? "").slice(-300)}`);
+    } else {
+      // Read it back: a silent no-op here would leave the agent unable to
+      // collect while everything else looks fine.
+      const onchain = (await readFeeRecipient(state.token!)) ?? "";
+      if (onchain.toLowerCase() !== cfg.agentWallet.toLowerCase()) {
+        warn(`recipient on-chain = ${onchain} ≠ agent ${cfg.agentWallet} — vérifie à la main.`);
+      } else {
+        state.redirectDone = true; save();
+        ok(`fees redirigées vers l'agent ${cfg.agentWallet} — la boucle Hood est autonome (arme HOOD_FEE_CYCLE=1)`);
+      }
+    }
+  }
 
   // ── 4. SITE ─────────────────────────────────────────────────────────────
   step(4, "SITE (DB + env + deploy)");
