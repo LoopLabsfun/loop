@@ -64,6 +64,18 @@ async function identityForEvm(
   if (error) return { error: "could not resolve identity", status: 500 };
   const rows = (data ?? []) as { wallet: string }[];
   if (!rows.length) {
+    // No LINKED profile — but the address may be a root identity in its own
+    // right: Hood founders pre-launch from their EVM wallet (lib/waitlist), and
+    // that creates a profile keyed to the address itself. Without this they
+    // could create an account they could never sign back into, stranding the
+    // welcome DM and their own draft. Still signature-gated: we only get here
+    // after the personal_sign above proved the key.
+    const { data: own } = await sb
+      .from("profiles")
+      .select("wallet")
+      .eq("wallet", address)
+      .maybeSingle();
+    if ((own as { wallet?: string } | null)?.wallet) return { wallet: address };
     return {
       error: "this address isn't linked to a Loop profile yet — link it from your Solana wallet first",
       status: 404,

@@ -13,6 +13,13 @@ export const REPO_MAX = 200;
 // Type-only import — elided at compile, so this never bundles tweetnacl/signature.ts.
 import type { LaunchProof } from "./signature";
 
+/** An EVM pre-launch proof (personal_sign over the canonical EVM message). */
+export interface EvmWaitlistProof {
+  address: string;
+  signature: string;
+  ts: number;
+}
+
 export interface WaitlistDraft {
   name: string;
   ticker: string;
@@ -50,13 +57,16 @@ export interface WaitlistResult {
  */
 export async function apiJoinWaitlist(
   wallet: string,
-  proof: LaunchProof,
+  // A Solana ed25519 proof, or an EVM personal_sign proof for a Hood founder
+  // pre-launching from the wallet they'll actually launch with.
+  proof: LaunchProof | EvmWaitlistProof,
   draft: WaitlistDraft,
   gate?: { feeSig?: string | null; loopSig?: string | null },
 ): Promise<WaitlistResult> {
   const fd = new FormData();
   fd.set("wallet", wallet);
-  fd.set("proof", JSON.stringify(proof));
+  if ("pubkey" in proof) fd.set("proof", JSON.stringify(proof));
+  else fd.set("evmProof", JSON.stringify(proof));
   fd.set("name", draft.name);
   fd.set("ticker", draft.ticker);
   for (const [k, v] of [

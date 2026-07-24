@@ -25,6 +25,7 @@ import {
 export { IDEA_MAX, NAME_MAX, TICKER_MAX, PROMPT_MAX, REPO_MAX } from "./waitlist-client";
 import { IDEA_MAX, NAME_MAX, PROMPT_MAX, REPO_MAX } from "./waitlist-client";
 import type { Chain } from "./chains/types";
+import { isEvmAddress, normalizeEvmAddress } from "./evm-link-message";
 
 export const URL_MAX = 400;
 
@@ -84,10 +85,26 @@ export function normalizeTicker(s: unknown): string | null {
   return TICKER_RE.test(t) ? t : null;
 }
 
+/** A Solana (base58) wallet, or null. */
 function normalizeWallet(s: unknown): string | null {
   if (typeof s !== "string") return null;
   const t = s.trim();
   return BASE58.test(t) ? t : null;
+}
+
+/**
+ * The identity a draft is keyed to: a Solana wallet OR an EVM address.
+ *
+ * Hood founders launch from an EVM wallet, so requiring a Solana wallet to
+ * RESERVE a Hood project was backwards — it asked people to hold a wallet on a
+ * chain their project never touches. EVM addresses are stored lowercase so one
+ * address has exactly one spelling and can't hold two active drafts.
+ */
+function normalizeIdentity(s: unknown): string | null {
+  if (typeof s !== "string") return null;
+  const t = s.trim();
+  if (BASE58.test(t)) return t;
+  return isEvmAddress(t) ? normalizeEvmAddress(t) : null;
 }
 
 /** Only accept image URLs we minted ourselves (our public storage bucket) so the
@@ -135,7 +152,9 @@ export function validateWaitlist(input: WaitlistInput): { clean?: CleanDraft; er
       email: normalizeEmail(input.email),
       xHandle: normalizeXHandle(input.xHandle),
       idea: cap(input.idea, IDEA_MAX),
-      referrer: normalizeWallet(input.referrer) ?? normalizeXHandle(input.referrer),
+      // Either chain's address can refer someone — a Hood founder's ?ref= link
+      // carries their EVM address, and dropping it would lose the attribution.
+      referrer: normalizeIdentity(input.referrer) ?? normalizeXHandle(input.referrer),
       bannerUrl: normalizeMediaUrl(input.bannerUrl),
       tokenImageUrl: normalizeMediaUrl(input.tokenImageUrl),
       feeFounderPct: founder,
@@ -208,7 +227,8 @@ export async function joinWaitlist(
   input: WaitlistInput,
   gate?: { feeSig?: string | null; loopSig?: string | null },
 ): Promise<{ ok: boolean; error?: string; already?: boolean; messaged?: boolean; paymentRequired?: boolean }> {
-  if (!normalizeWallet(wallet)) return { ok: false, error: "Invalid wallet." };
+  if (!normalizeIdentity(wallet)) return { ok: false, error: "Invalid wallet." };
+  const isEvm = isEvmAddress(wallet);
   const { clean, error } = validateWaitlist(input);
   if (!clean) return { ok: false, error };
   const sb = supabaseAdmin;
@@ -275,6 +295,16 @@ export async function joinWaitlist(
   // arms it (gateRequired() false by default) — the current free submit stays.
   const gateSigs: Record<string, string> = {};
   if (!already && gateRequired()) {
+    // The toll is denominated in SOL + $LOOP on Solana, which an EVM identity
+    // cannot pay. Fail closed and say so rather than silently waving the draft
+    // through the gate every Solana submitter has to clear.
+    if (isEvm) {
+      return {
+        ok: false,
+        error:
+          "Pre-launch submissions currently require an on-chain fee on Solana — Hood submissions aren't open yet.",
+      };
+    }
     const to = gateWallet();
     if (!to) return { ok: false, error: "Submission gate is misconfigured." };
     const net = parseCluster(process.env.LAUNCH_CLUSTER);

@@ -13,6 +13,8 @@ import {
   REPO_MAX,
 } from "@/lib/waitlist-client";
 import { clientGate, GATE_LOOP_DECIMALS } from "@/lib/prelaunch-gate-client";
+import { useHoodWallet } from "@/lib/chains/hood-wallet";
+import { buildEvmWaitlistMessage } from "@/lib/waitlist-message";
 import { useChain } from "@/lib/chains/chain-context";
 import { chainInfo } from "@/lib/chains/registry";
 import { CHAINS, type Chain } from "@/lib/chains/types";
@@ -27,6 +29,7 @@ const MAX_IMAGE_MB = 2;
 
 export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; onDone?: () => void }) {
   const wallet = useWallet();
+  const hood = useHoodWallet();
   const [name, setName] = useState("");
   const [ticker, setTicker] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -54,6 +57,15 @@ export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; o
   const gate = useMemo(() => clientGate(), []);
   const canSubmit = name.trim() !== "" && ticker.trim() !== "";
 
+  // THE identity rule: the draft is signed by the wallet that will actually
+  // launch it. A Hood project launches from an EVM wallet, so a Hood draft is
+  // keyed to that EVM address — asking a Robinhood Chain founder for a Solana
+  // wallet to reserve a Hood project was backwards. Solana drafts are unchanged.
+  const evmMode = chain === "hood";
+  const address = evmMode ? hood.address : wallet.address;
+  const connected = evmMode ? Boolean(hood.address) : wallet.connected && Boolean(wallet.address);
+  const connect = evmMode ? () => void hood.connect() : () => wallet.connect();
+
   // Capture a referral from ?ref= (the Act 2 viral hook) without useSearchParams
   // (avoids the Next suspense-boundary requirement on this static page).
   useEffect(() => {
@@ -73,15 +85,24 @@ export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; o
   }
 
   async function submit() {
-    if (!wallet.connected || !wallet.address) {
-      wallet.connect();
+    if (!connected || !address) {
+      connect();
       return;
     }
     if (!canSubmit || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const proof = await wallet.signWaitlistProof(wallet.address);
+      // Same canonical text either way; only the curve differs (personal_sign
+      // on Hood, ed25519 on Solana). The server verifies whichever it receives.
+      let proof;
+      if (evmMode) {
+        const ts = Date.now();
+        const signature = await hood.signMessage(buildEvmWaitlistMessage(address, ts));
+        proof = { address, signature, ts };
+      } else {
+        proof = await wallet.signWaitlistProof(address);
+      }
       if (!proof) {
         setError("This wallet can't sign messages — try Phantom or Solflare.");
         return;
@@ -103,7 +124,7 @@ export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; o
       // server replies paymentRequired → pay the toll on-chain, then re-submit with
       // the sigs (the same proof is reused — no second signature popup). A refine of
       // an existing draft skips the gate, so this never double-charges.
-      let r = await apiJoinWaitlist(wallet.address, proof, draft);
+      let r = await apiJoinWaitlist(address, proof, draft);
       if (r.paymentRequired) {
         const g = clientGate();
         if (!g.wallet) {
@@ -120,7 +141,7 @@ export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; o
           sigs.loopSig = await wallet.sendSplToken(g.loopMint, g.wallet, g.loopAmount, GATE_LOOP_DECIMALS);
         }
         setStatus("Saving your pre-launch…");
-        r = await apiJoinWaitlist(wallet.address, proof, draft, sigs);
+        r = await apiJoinWaitlist(address, proof, draft, sigs);
       }
       setDone(r);
       onDone?.();
@@ -156,37 +177,22 @@ export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; o
     );
   }
 
-  // Wallet is identity here: you sign the pre-launch and the welcome DM is sent to
-  // your wallet. So gate the form behind a connect.
-  //
-  // On Hood this needs saying out loud. The header switch is on Robinhood Chain,
-  // the user very likely has MetaMask connected — and we still open the SOLANA
-  // wallet modal. That reads as a bug unless we explain the split: the Loop
-  // ACCOUNT (your spot in line, your welcome DM) is Solana-keyed today, while the
-  // PROJECT still launches on Hood. Saying nothing is what made this look broken.
-  if (!wallet.connected || !wallet.address) {
+  // Wallet is identity here: you sign the pre-launch and the welcome DM is sent
+  // to your wallet. So gate the form behind a connect — of the wallet that
+  // matches the draft's chain (EVM for Hood, Solana otherwise).
+  if (!connected || !address) {
     return (
       <div className="flex flex-col gap-[14px] text-center">
         <p className="text-[13px] text-muted leading-[1.55] m-0">
-          Connect a wallet to draft your project — name it, set its token, tell the
-          agent what to build. Your wallet is your spot in line.
+          Connect {evmMode ? "your EVM wallet" : "a wallet"} to draft your project —
+          name it, set its token, tell the agent what to build. Your wallet is your
+          spot in line{evmMode ? " and the one that will launch it on Hood" : ""}.
         </p>
-        {chain === "hood" && (
-          <div className="rounded-[10px] border border-line-3 bg-surface-2 px-3 py-[10px] text-left">
-            <p className="text-[12px] text-muted leading-[1.5] m-0">
-              Drafting for <span className="text-ink font-medium">Robinhood Chain</span>,
-              but the wallet below is a <span className="text-ink font-medium">Solana</span> one
-              — that&apos;s your Loop account (your spot in line and where the
-              welcome DM lands). Your project still launches on Hood, from your
-              EVM wallet, when the factory opens.
-            </p>
-          </div>
-        )}
         <button
-          onClick={() => wallet.connect()}
+          onClick={connect}
           className="font-display font-semibold text-[15px] py-[13px] rounded-[12px] bg-accent text-white hover:bg-accent-d transition-colors"
         >
-          Connect {chain === "hood" ? "a Solana wallet" : "wallet"} to pre-launch
+          Connect {evmMode ? "an EVM wallet" : "wallet"} to pre-launch
         </button>
       </div>
     );
@@ -195,7 +201,8 @@ export function WaitlistForm({ compact = false, onDone }: { compact?: boolean; o
   return (
     <div className={`flex flex-col ${compact ? "gap-[11px]" : "gap-[14px]"}`}>
       <div className="text-[12.5px] text-muted">
-        Drafting as <span className="font-mono text-ink">{shortAddr(wallet.address)}</span>. Re-submit anytime to refine it.
+        Drafting as <span className="font-mono text-ink">{shortAddr(address)}</span>
+        {evmMode && " on Robinhood Chain"}. Re-submit anytime to refine it.
       </div>
 
       <Field label="Project name">

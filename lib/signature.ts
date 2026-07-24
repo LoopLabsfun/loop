@@ -6,7 +6,9 @@ import { buildChatMessage } from "./chat";
 import { buildStakeMessage } from "./staking";
 import { buildAdminMessage } from "./admin-message";
 import { buildProfileMessage } from "./profile-message";
-import { buildWaitlistMessage } from "./waitlist-message";
+import { buildWaitlistMessage, buildEvmWaitlistMessage } from "./waitlist-message";
+import { isEvmAddress, normalizeEvmAddress } from "./evm-link-message";
+import { verifyEvmPersonalSign } from "./evm-signature";
 import { buildComputeEnrollMessage, buildHoodLinkMessage } from "./compute-message";
 
 // Wallet-signature ownership proof. The launcher signs a canonical message with
@@ -225,4 +227,27 @@ export function verifyWaitlistProof(
   if (!Number.isFinite(ts) || Math.abs(now - ts) > maxAgeMs) return false;
   if (proof.message !== buildWaitlistMessage(wallet, ts)) return false;
   return verifyWalletSignature(proof);
+}
+
+/**
+ * The EVM pre-launch proof: an ordinary `personal_sign` over the canonical EVM
+ * waitlist message. Same freshness + exact-text rules as the Solana path — only
+ * the curve differs (secp256k1 recovery instead of ed25519 verification), which
+ * is why this lives beside it rather than inside verifyWaitlistProof.
+ *
+ * Returns the NORMALIZED (lowercase) address on success so callers key storage
+ * on one canonical spelling, or null when anything fails.
+ */
+export function verifyEvmWaitlistProof(
+  proof: { address: string; signature: string; ts: number },
+  opts: { maxAgeMs?: number; now?: number } = {}
+): string | null {
+  const maxAgeMs = opts.maxAgeMs ?? 5 * 60 * 1000;
+  const now = opts.now ?? Date.now();
+  if (!isEvmAddress(proof.address)) return null;
+  if (typeof proof.signature !== "string" || !proof.signature) return null;
+  if (!Number.isFinite(proof.ts) || Math.abs(now - proof.ts) > maxAgeMs) return null;
+  const address = normalizeEvmAddress(proof.address);
+  const message = buildEvmWaitlistMessage(address, proof.ts);
+  return verifyEvmPersonalSign(message, proof.signature, address) ? address : null;
 }

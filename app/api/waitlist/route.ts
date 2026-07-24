@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { joinWaitlist } from "@/lib/waitlist";
 import { uploadWaitlistMedia } from "@/lib/waitlist-upload";
-import { verifyWaitlistProof, type LaunchProof } from "@/lib/signature";
+import { verifyWaitlistProof, verifyEvmWaitlistProof, type LaunchProof } from "@/lib/signature";
 import { isSolanaAddress } from "@/lib/api-guards";
 import { limited } from "@/lib/rate-limit";
 
@@ -43,15 +43,40 @@ export async function POST(req: Request) {
   } catch {
     proof = null;
   }
+  let evmProof: { address: string; signature: string; ts: number } | null = null;
+  try {
+    const raw = str(form, "evmProof");
+    const p = raw ? (JSON.parse(raw) as { address?: string; signature?: string; ts?: unknown }) : null;
+    evmProof = p?.address && p.signature ? { address: p.address, signature: p.signature, ts: Number(p.ts) } : null;
+  } catch {
+    evmProof = null;
+  }
 
-  if (!isSolanaAddress(wallet)) {
-    return NextResponse.json({ error: "Connect a wallet to pre-launch." }, { status: 400 });
-  }
-  if (!proof?.pubkey || !proof.signature || !proof.message) {
-    return NextResponse.json({ error: "missing signature" }, { status: 400 });
-  }
-  if (proof.pubkey !== wallet || !verifyWaitlistProof(proof, wallet)) {
-    return NextResponse.json({ error: "signature does not prove this wallet" }, { status: 401 });
+  // Two identities, one endpoint. Hood founders launch from an EVM wallet, so
+  // they pre-launch from it too — a `personal_sign` proof instead of an ed25519
+  // one. Whichever arrives, the signature IS the login: the identity is taken
+  // from the VERIFIED proof, never from the body's `wallet` field.
+  let identity: string;
+  if (evmProof) {
+    const verified = verifyEvmWaitlistProof(evmProof);
+    if (!verified) {
+      return NextResponse.json(
+        { error: "that signature doesn't come from this EVM address" },
+        { status: 401 }
+      );
+    }
+    identity = verified;
+  } else {
+    if (!isSolanaAddress(wallet)) {
+      return NextResponse.json({ error: "Connect a wallet to pre-launch." }, { status: 400 });
+    }
+    if (!proof?.pubkey || !proof.signature || !proof.message) {
+      return NextResponse.json({ error: "missing signature" }, { status: 400 });
+    }
+    if (proof.pubkey !== wallet || !verifyWaitlistProof(proof, wallet)) {
+      return NextResponse.json({ error: "signature does not prove this wallet" }, { status: 401 });
+    }
+    identity = wallet;
   }
 
   // Upload images in parallel — best-effort: an oversized/failed image (or a
@@ -59,12 +84,12 @@ export async function POST(req: Request) {
   const banner = fileOf(form, "banner");
   const tokenImage = fileOf(form, "tokenImage");
   const [bannerUrl, tokenImageUrl] = await Promise.all([
-    banner ? uploadWaitlistMedia(wallet, "banner", banner) : Promise.resolve(null),
-    tokenImage ? uploadWaitlistMedia(wallet, "token", tokenImage) : Promise.resolve(null),
+    banner ? uploadWaitlistMedia(identity, "banner", banner) : Promise.resolve(null),
+    tokenImage ? uploadWaitlistMedia(identity, "token", tokenImage) : Promise.resolve(null),
   ]);
 
   const feeRaw = str(form, "feeFounderPct");
-  const r = await joinWaitlist(wallet, {
+  const r = await joinWaitlist(identity, {
     name: str(form, "name"),
     ticker: str(form, "ticker"),
     prompt: str(form, "prompt"),
