@@ -177,12 +177,19 @@ export function LaunchModal({
   const startDeploy = async () => {
     // Ask the wallet to sign an ownership proof first. Rejection cancels the
     // launch; a wallet that can't signMessage returns null and proceeds.
+    //
+    // SOLANA ONLY. On Hood the creator proves ownership by SENDING the Pons
+    // launch transaction — the server recovers their address from the mined
+    // receipt. Asking for a Solana signature here popped a second, unrelated
+    // wallet at a Hood founder for a proof that isn't used on this path.
     let proof = null;
-    try {
-      proof = await wallet.signLaunchProof(ticker);
-    } catch {
-      setLaunchError("Signature request rejected — launch cancelled.");
-      return;
+    if (!isHood) {
+      try {
+        proof = await wallet.signLaunchProof(ticker);
+      } catch {
+        setLaunchError("Signature request rejected — launch cancelled.");
+        return;
+      }
     }
 
     // HOOD: the creator launches on Pons from their OWN wallet, paying the
@@ -245,15 +252,29 @@ export function LaunchModal({
     }
 
     setStep("deploying");
+    // The log has to name the wallet that actually did the work — on Hood that's
+    // the EVM address that sent the Pons transaction, not the Solana adapter
+    // (whose label reads "Connect Wallet" when no Solana wallet is connected).
+    const signer = isHood ? shortAddr(hood.address ?? "") : wallet.label;
     setDeployLog([
-      proof ? `Ownership verified · ${wallet.label}` : `Launching · ${wallet.label}`,
+      isHood
+        ? `Launch transaction sent · ${signer}`
+        : proof
+        ? `Ownership verified · ${signer}`
+        : `Launching · ${signer}`,
       ...(paidSigRef.current ? [`Launch fee paid · ${fee?.sol} SOL`] : []),
     ]);
-    const lines = [
-      `Token ${summaryTicker.toUpperCase()} deployed on Pump.fun`,
-      "Bonding-curve buy → treasury seeded",
-      "Creator rewards connected to treasury",
-    ];
+    const lines = isHood
+      ? [
+          `Token ${summaryTicker.toUpperCase()} deployed on Pons`,
+          "Paired against WETH → liquidity locked",
+          "Trading fees routed to your wallet",
+        ]
+      : [
+          `Token ${summaryTicker.toUpperCase()} deployed on Pump.fun`,
+          "Bonding-curve buy → treasury seeded",
+          "Creator rewards connected to treasury",
+        ];
     for (let i = 0; i < lines.length; i++) {
       await wait(700);
       setDeployLog((l) => [...l, lines[i]]);

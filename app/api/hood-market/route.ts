@@ -4,6 +4,7 @@ import { getHoodTokenMarket } from "@/lib/chains/hood-market";
 import { getPonsHistory } from "@/lib/chains/pons-history";
 import { isPonsLaunchpad } from "@/lib/chains/pons-market";
 import { getProject } from "@/lib/queries";
+import { deploymentOn, projectOnChain } from "@/lib/chains/deployments";
 import { isAddressForChain } from "@/lib/chains/registry";
 
 export const dynamic = "force-dynamic";
@@ -24,10 +25,18 @@ export async function GET(req: Request) {
 
   // Resolve the project so its launchpad (Pons vs HoodLauncher) picks the reader;
   // fall back to the static registry like the rest of the seam.
-  const project = await getProject(slug).catch(() => null);
-  if (!project || project.chain !== "hood" || project.mint !== mint) {
+  //
+  // ONE PROJECT, N CHAINS. Read the HOOD DEPLOYMENT, not the project's home
+  // chain: $LOOP lives on Solana and is *also* deployed on Hood, so gating on
+  // `project.chain === "hood"` blanked the chart for exactly the token this
+  // route exists to serve. The mint check still happens — against the Hood
+  // deployment's mint — so a wrong mint is still refused.
+  const base = await getProject(slug).catch(() => null);
+  const hood = base ? deploymentOn(base, "hood") : null;
+  if (!base || !hood || hood.mint?.toLowerCase() !== mint.toLowerCase()) {
     return NextResponse.json({ stats: null, candles: [], trades: [] });
   }
+  const project = projectOnChain(base, "hood");
 
   const ethUsd = await getEthUsd();
   const [{ stats }, history] = await Promise.all([

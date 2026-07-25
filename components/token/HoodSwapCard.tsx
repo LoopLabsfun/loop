@@ -23,7 +23,14 @@ export function HoodSwapCard({ project: p }: { project: Project }) {
   const sol = useWallet();
   const token = p.mint;
   const sym = p.ticker.replace(/^\$/, "");
+  // In-app buy/sell talks to OUR HoodLauncher bonding curve, so it needs that
+  // contract configured. A Pons launch is a different thing entirely: the token
+  // is already live and trading in a Uniswap-v3 pool, we just have no in-app
+  // swap route to it yet. Conflating the two is what made a launched token
+  // announce "trading opens when the Hood launcher goes live" on its own page,
+  // hours after it started trading.
   const deployed = !!hoodLauncherAddress();
+  const onPons = /pons/i.test(p.launchpad ?? "") && !!token;
 
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [payWith, setPayWith] = useState<"eth" | "sol">("eth");
@@ -129,6 +136,30 @@ export function HoodSwapCard({ project: p }: { project: Project }) {
 
   // Direct ETH path but launcher not live → honest gate (SOL path above still works).
   if (!deployed) {
+    // Already trading on Pons: say so. The token is live, the pool is real, and
+    // the only thing missing is our in-app route to it — so point at the paths
+    // that DO work instead of implying the launch hasn't happened.
+    if (onPons) {
+      return (
+        <div className="bg-surface border border-line-2 rounded-[16px] p-[18px]">
+          {header}
+          <div className="text-[12.5px] text-muted leading-[1.5] mb-3">
+            {p.ticker} is <strong>live on Hood</strong> — trading in a Pons pool
+            right now. In-app {ETH} swaps are still being wired up; today you can
+            switch to <strong>Pay SOL</strong> above to bridge in, or trade the
+            pool directly on-chain.
+          </div>
+          <a
+            href={chainInfo("hood").explorerAddress(token)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block text-center font-display font-semibold text-[15px] py-[13px] rounded-[11px] border border-line-3 bg-surface text-ink hover:border-line-hover transition-colors"
+          >
+            View {sym} on the explorer ↗
+          </a>
+        </div>
+      );
+    }
     return (
       <div className="bg-surface border border-line-2 rounded-[16px] p-[18px]">
         {header}

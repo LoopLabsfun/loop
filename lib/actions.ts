@@ -160,6 +160,15 @@ export async function launchProjectAction(
     hoodTxHash,
   });
 
+  // HOOD: the creator is the address that actually sent the launch transaction,
+  // recovered from the mined receipt (lib/chains/pons-launch) — not a claim from
+  // the browser, and not the Solana proof above, which a Hood founder has no
+  // reason to hold. Without this their project lands with a null creator_wallet
+  // and they can't manage the thing they just paid to create.
+  if (chain === "hood" && token.treasuryWallet) {
+    creatorWallet = token.treasuryWallet;
+  }
+
   const result: LaunchResult = {
     key,
     ticker,
