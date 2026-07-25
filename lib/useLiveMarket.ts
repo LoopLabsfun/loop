@@ -46,6 +46,10 @@ export function useLiveMarket(
   const [trades, setTrades] = useState<Trade[]>(seed.trades);
   const tfRef = useRef(tf);
   tfRef.current = tf;
+  // True while the FIRST fetch for the current token is in flight. The UI needs
+  // this to tell "still loading" apart from "this token has no market" — they
+  // look identical in the data (empty series) and mean opposite things.
+  const [loading, setLoading] = useState(false);
 
   const fetchMarket = useCallback(
     async (timeframe: Timeframe) => {
@@ -81,6 +85,35 @@ export function useLiveMarket(
     },
     [fetchMarket]
   );
+
+  // Refetch the moment the TOKEN changes — mount, or the header's chain switch.
+  //
+  // Without this the only refresh was the 20s interval, so flipping Solana↔Hood
+  // left the page on the previous chain's seed for up to twenty seconds. What
+  // the user saw was "No market yet / No candle data / No recent trades" on a
+  // token that trades fine — the page reporting an empty market it had simply
+  // not asked about yet.
+  //
+  // The series are cleared first, deliberately. Carrying the old chain's
+  // candles into the new chain's chart would be worse than a brief blank: it
+  // renders one market's history under another market's header.
+  const seenRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (preLaunch || !mint) return;
+    const id = `${source.chain ?? "solana"}:${mint}`;
+    if (seenRef.current === id) return;
+    const first = seenRef.current === null;
+    seenRef.current = id;
+    // On mount the server-rendered seed is already for this token — keep it and
+    // refresh quietly. On a switch it belongs to the other chain, so drop it.
+    if (!first) {
+      setStats(null);
+      setCandles([]);
+      setTrades([]);
+    }
+    setLoading(true);
+    void fetchMarket(tfRef.current).finally(() => setLoading(false));
+  }, [preLaunch, mint, source.chain, fetchMarket]);
 
   // Poll while the token is live.
   useEffect(() => {
@@ -131,6 +164,7 @@ export function useLiveMarket(
     setMode,
     preLaunch,
     livePrice,
+    marketLoading: loading,
   };
 }
 

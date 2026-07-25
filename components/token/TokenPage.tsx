@@ -105,7 +105,7 @@ export function TokenPage({
   const { chain: activeChain, setChain, ready: chainReady } = useChain();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { tf, mode, stats, candles, trades, changeTf, setMode, preLaunch, livePrice } =
+  const { tf, mode, stats, candles, trades, changeTf, setMode, preLaunch, livePrice, marketLoading } =
     useLiveMarket(
       p.mint,
       {
@@ -115,6 +115,9 @@ export function TokenPage({
       },
       { chain: p.chain === "hood" ? "hood" : "solana", slug: p.key }
     );
+  // "Empty" and "not fetched yet" are the same shape in the data and opposite
+  // in meaning. Only claim a token has no market once we've actually looked.
+  const marketUnknown = marketLoading && !preLaunch;
 
   // Pre-launch (no mint) ⇒ no market: render honest "no market yet" states.
   // The 5s live tick beats the 20s stats refresh, so prefer it for the headline
@@ -258,10 +261,12 @@ export function TokenPage({
             {preLaunch || candles.length === 0 ? (
               <div className="text-center py-12">
                 <div className="font-display font-semibold text-[15px] text-ink mb-1">
-                  No market yet
+                  {marketUnknown ? "Loading the market…" : "No market yet"}
                 </div>
                 <div className="text-[12.5px] text-muted max-w-[380px] mx-auto">
-                  {preLaunch
+                  {marketUnknown
+                    ? `Reading ${p.ticker}'s ${chainInfo(p.chain === "hood" ? "hood" : "solana").label} market.`
+                    : preLaunch
                     ? `${p.ticker} isn't minted yet. The price chart appears once the token launches on-chain and trading begins.`
                     : `No candle data for ${p.ticker} yet — the chart fills in as ${p.ticker} trades.`}
                 </div>
@@ -339,7 +344,9 @@ export function TokenPage({
             </div>
             {preLaunch || trades.length === 0 ? (
               <div className="text-[12.5px] text-faint text-center py-8">
-                {preLaunch
+                {marketUnknown
+                  ? "Loading recent trades…"
+                  : preLaunch
                   ? `No trades yet — trading opens when ${p.ticker} launches on-chain.`
                   : `No recent trades for ${p.ticker}.`}
               </div>
@@ -1413,6 +1420,7 @@ function FeesCustodyCard({
 }) {
   const wallet = useWallet();
   const split = splitForProject(p);
+  const nativeSym = chainInfo(p.chain === "hood" ? "hood" : "solana").nativeSymbol;
   // The dev-fees claim is founder-only: visible just to the connected wallet
   // that matches the project's verified creator. Everyone else sees the split +
   // agent wallet (public) and a neutral note — no personal "Your dev-fees".
@@ -1466,9 +1474,9 @@ function FeesCustodyCard({
                 {totalEarned.toFixed(4)} SOL
               </span>
             </div>
-            <EarnedRow label="Founder" sol={ledger.earned.founderSol} />
-            <EarnedRow label="Agent" sol={ledger.earned.agentSol} />
-            <EarnedRow label="Platform" sol={ledger.earned.platformSol} />
+            <EarnedRow label="Founder" sol={ledger.earned.founderSol} unit={nativeSym} />
+            <EarnedRow label="Agent" sol={ledger.earned.agentSol} unit={nativeSym} />
+            <EarnedRow label="Platform" sol={ledger.earned.platformSol} unit={nativeSym} />
           </div>
         )}
 
@@ -1527,13 +1535,15 @@ function FeesCustodyCard({
   );
 }
 
-// One role's real swept-fee total (SOL), shown under the percentage chips once
-// the fee_ledger has actual earnings.
-function EarnedRow({ label, sol }: { label: string; sol: number }) {
+// One role's real swept-fee total in NATIVE units, shown under the percentage
+// chips once the fee_ledger has actual earnings. The unit follows the chain
+// being viewed — these totals are ETH on Hood, and printing "SOL" beside them
+// misreports the asset, not just the wording.
+function EarnedRow({ label, sol, unit = "SOL" }: { label: string; sol: number; unit?: string }) {
   return (
     <div className="flex items-center justify-between font-mono text-[12px]">
       <span className="text-faint">{label}</span>
-      <span className="text-body">{sol.toFixed(4)} SOL</span>
+      <span className="text-body">{sol.toFixed(4)} {unit}</span>
     </div>
   );
 }
@@ -1606,6 +1616,7 @@ function TreasuryStats({
   );
   const { inspect } = useInspector();
   const sym = p.ticker.replace(/^\$/, "");
+  const nativeSym = chainInfo(p.chain === "hood" ? "hood" : "solana").nativeSymbol;
   const compact = (n: number) =>
     new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 }).format(
       Math.max(0, n)
@@ -1638,8 +1649,11 @@ function TreasuryStats({
           </span>,
         ]] as [string, React.ReactNode][])
       : []),
-    ["SOL (ops)", `${balance.toFixed(2)} SOL`],
-    ["Total earned", `${p.earnedSol.toFixed(2)} SOL`],
+    // `balance` / `earnedSol` hold NATIVE units — projectOnChain maps the Hood
+    // deployment's ETH into these same fields (see CLAUDE.md). Labelling them
+    // "SOL" on the Hood view put the wrong ticker on a real ETH number.
+    [`${nativeSym} (ops)`, `${balance.toFixed(2)} ${nativeSym}`],
+    ["Total earned", `${p.earnedSol.toFixed(2)} ${nativeSym}`],
     [
       "Burn rate",
       tokenPriceUsd > 0 ? `${compact(loopPerDay)} ${sym}/day` : p.burnPerDay,
