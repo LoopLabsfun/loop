@@ -5,6 +5,7 @@ import { useInspector } from "@/lib/inspector";
 import { DEFAULT_POLICY } from "@/lib/agent-actions";
 import type { WalletAction } from "@/lib/agent-data";
 import type { Project } from "@/lib/types";
+import { chainInfo } from "@/lib/chains/registry";
 import { walletRunway, fmtRunwayDays } from "@/lib/wallet-runway";
 import { budgetStatus } from "@/lib/budget-status";
 
@@ -55,6 +56,10 @@ export function ProjectWallet({
   agentSol?: number | null;
 }) {
   const { inspect } = useInspector();
+  // Spend figures here are NATIVE units — on Hood the agent transacts in ETH,
+  // and the guardrail caps are a policy in whatever the chain's native asset is.
+  // Hardcoding "SOL" put a Solana ticker on Hood numbers.
+  const nativeSym = chainInfo(p.chain === "hood" ? "hood" : "solana").nativeSymbol;
   const wallet = p.agentWallet ?? null;
   const net = p.network ?? "mainnet";
   // Net SOL deployed by executed actions (buyback in, others out).
@@ -251,11 +256,11 @@ export function ProjectWallet({
           Net deployed (executed)
           {pendingSignOff > 0 && (
             <span className="text-warn ml-1">
-              · {pendingSignOff} awaiting sign-off ({pendingSignOffSol.toFixed(2)} SOL)
+              · {pendingSignOff} awaiting sign-off ({pendingSignOffSol.toFixed(2)} {nativeSym})
             </span>
           )}
         </span>
-        <span className="font-mono text-ink">{deployed.toFixed(2)} SOL</span>
+        <span className="font-mono text-ink">{deployed.toFixed(2)} {nativeSym}</span>
       </div>
 
       {/* Runway estimate — only shown when we have a live balance AND a positive
@@ -273,7 +278,7 @@ export function ProjectWallet({
           <div className="flex items-center justify-between text-[11px] text-faint mb-[5px]">
             <span>Daily budget used</span>
             <span className={`font-mono ${dailyBudget.over ? "text-neg" : "text-muted"}`}>
-              {solDeployed24h.toFixed(2)} / {DEFAULT_POLICY.maxDailySol} SOL
+              {solDeployed24h.toFixed(2)} / {DEFAULT_POLICY.maxDailySol} {nativeSym}
             </span>
           </div>
           <div className="h-[3px] rounded-full bg-line-3 overflow-hidden">
@@ -295,7 +300,7 @@ export function ProjectWallet({
         >
           <span>On-chain guardrails</span>
           <span className="font-mono text-muted">
-            ≤ {DEFAULT_POLICY.maxSolPerAction} SOL / action · ≤ {DEFAULT_POLICY.maxDailySol} SOL / 24h
+            ≤ {DEFAULT_POLICY.maxSolPerAction} {nativeSym} / action · ≤ {DEFAULT_POLICY.maxDailySol} {nativeSym} / 24h
           </span>
         </div>
       )}

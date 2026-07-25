@@ -1471,7 +1471,7 @@ function FeesCustodyCard({
             <div className="flex items-center justify-between">
               <span className="text-muted">Fees earned · routed</span>
               <span className="font-mono text-[12px] text-pos">
-                {totalEarned.toFixed(4)} SOL
+                {totalEarned.toFixed(4)} {nativeSym}
               </span>
             </div>
             <EarnedRow label="Founder" sol={ledger.earned.founderSol} unit={nativeSym} />
