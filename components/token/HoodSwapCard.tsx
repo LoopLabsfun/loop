@@ -9,7 +9,16 @@ import { parseUnits, formatUnits } from "@/lib/chains/units";
 import type { Project } from "@/lib/types";
 import { shortAddr } from "@/lib/format";
 import { CrossChainBuyPanel } from "./CrossChainBuyPanel";
-import { buildBuy, withSlippage, simulateBuy } from "@/lib/chains/pons-swap";
+import {
+  buildBuy,
+  buildSell,
+  buildApproveePermit2,
+  buildPermit2Approve,
+  readSellAllowances,
+  simulateBuy,
+  simulateSell,
+  withSlippage,
+} from "@/lib/chains/pons-swap";
 import { PONS_POOL_FEE } from "@/lib/chains/pons";
 
 // Buy/sell a Hood token on the HoodLauncher bonding curve via the injected EVM
@@ -150,7 +159,7 @@ export function HoodSwapCard({ project: p }: { project: Project }) {
       return (
         <div className="bg-surface border border-line-2 rounded-[16px] p-[18px]">
           {header}
-          <PonsSwapPanel project={p} token={token!} sym={sym} hood={w} />
+          <PonsSwapPanel project={p} token={token!} sym={sym} hood={w} side={side} />
         </div>
       );
     }
@@ -307,24 +316,51 @@ export function HoodSwapCard({ project: p }: { project: Project }) {
  * reverts. A bisect on minOut put the true output within 1.01% of the
  * price-derived estimate below — exactly the pool's 1% fee.
  */
+/**
+ * Trade a Pons token from its own page, through the UniversalRouter the pool's
+ * Swap logs show trading against it (lib/chains/pons-swap).
+ *
+ * BUY is one transaction: the attached ETH is wrapped inside the router and the
+ * swap pays from there, so nothing needs approving.
+ *
+ * SELL is up to three, and there is no way around it — this router pulls tokens
+ * through Permit2, so approving the router directly would do nothing:
+ *   1. token.approve(Permit2)      once per token, ever
+ *   2. Permit2.approve(→ router)   amount + expiry
+ *   3. the swap
+ * Steps already covered by existing allowances are skipped, so a repeat sell is
+ * usually a single click.
+ *
+ * NOTHING IS SIGNED THAT HASN'T BEEN SIMULATED. Every trade is dry-run with
+ * eth_call first, and — because this pool is thin — re-run with an impossible
+ * slippage floor that MUST revert. A swap that "succeeds" against an impossible
+ * floor never really executed, which would leave the user's slippage protection
+ * decorative. Both checks must pass or the button refuses to send.
+ */
 function PonsSwapPanel({
   project: p,
   token,
   sym,
   hood: w,
+  side,
 }: {
   project: Project;
   token: string;
   sym: string;
   hood: ReturnType<typeof useHoodWallet>;
+  side: "buy" | "sell";
 }) {
-  const [amt, setAmt] = useState("0.01");
+  const buy = side === "buy";
+  const [amt, setAmt] = useState(buy ? "0.01" : "1000");
   const [status, setStatus] = useState<"idle" | "sending" | "done" | "error">("idle");
   const [tx, setTx] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [priceNative, setPriceNative] = useState<number | null>(null);
+  const [needs, setNeeds] = useState<{ needsTokenApproval: boolean; needsPermit2Approval: boolean } | null>(null);
 
-  // Price in ETH per token, from the same endpoint the chart uses.
+  useEffect(() => setAmt(buy ? "0.01" : "1000"), [buy]);
+
+  // Price in ETH per token, from the same endpoint that feeds the chart.
   useEffect(() => {
     let off = false;
     void (async () => {
@@ -344,14 +380,41 @@ function PonsSwapPanel({
   }, [token, p.key]);
 
   const amountWei = parseUnits(amt || "", 18);
-  // Estimate only. The pool takes 1%, so net it out rather than showing a
-  // number the user can never actually receive.
-  const estTokens =
+
+  // Which approvals a sell still needs. Re-read per amount: a previous approval
+  // may have been for less than this trade.
+  useEffect(() => {
+    let off = false;
+    if (buy || !w.address || !amountWei || amountWei <= BigInt(0)) {
+      setNeeds(null);
+      return;
+    }
+    void (async () => {
+      const n = await readSellAllowances(w.address!, token, amountWei);
+      if (!off) setNeeds(n);
+    })();
+    return () => {
+      off = true;
+    };
+  }, [buy, w.address, token, amt]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Estimates net of the pool's 1% fee — showing a number the user can't
+  // actually receive is worse than showing none.
+  const feeMul = 1 - PONS_POOL_FEE / 1_000_000;
+  const est =
     priceNative && amountWei && amountWei > BigInt(0)
-      ? (Number(amountWei) / 1e18 / priceNative) * (1 - PONS_POOL_FEE / 1_000_000)
+      ? buy
+        ? (Number(amountWei) / 1e18 / priceNative) * feeMul
+        : (Number(amountWei) / 1e18) * priceNative * feeMul
       : null;
 
-  const buyNow = async () => {
+  const pending = needs?.needsTokenApproval
+    ? "approve-token"
+    : needs?.needsPermit2Approval
+    ? "approve-permit2"
+    : "swap";
+
+  const go = async () => {
     if (!w.connected) {
       try {
         await w.connect();
@@ -368,34 +431,38 @@ function PonsSwapPanel({
     setStatus("sending");
     setErr(null);
     try {
-      // No estimate ⇒ no floor we can justify. Send minOut = 0 rather than
-      // inventing a bound: the user chose the ETH they're spending, and a
-      // fabricated floor would either revert constantly or protect nothing.
-      const est =
-        estTokens != null ? BigInt(Math.floor(estTokens * 1e18)) : BigInt(0);
-      const call = buildBuy({
-        token,
-        amountInWei: amountWei,
-        minTokensOut: est > BigInt(0) ? withSlippage(est, SLIPPAGE_PCT * 100) : BigInt(0),
-        deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
-      });
-      // SIMULATE BEFORE SIGNING. This pool is thin, and past a certain size
-      // the swap stops enforcing amountOutMin — it stops reverting on an
-      // impossible floor, which means the slippage bound the user is relying on
-      // silently isn't binding. Sending real ETH into that is unacceptable, so
-      // the trade is only signed when eth_call says it succeeds AND that an
-      // impossible floor still reverts. Both conditions, every time.
-      const sim = await simulateBuy(call, w.address!, token, amountWei);
+      // Sell: clear the approvals first, one transaction at a time, so the user
+      // always knows which step they're confirming.
+      if (!buy && pending !== "swap") {
+        const call =
+          pending === "approve-token"
+            ? buildApproveePermit2(token)
+            : buildPermit2Approve(token, Math.floor(Date.now() / 1000) + 30 * 86_400);
+        const hash = await w.sendTx(call.to, call.data, call.value);
+        setTx(hash);
+        setNeeds(await readSellAllowances(w.address!, token, amountWei));
+        setStatus("idle");
+        return;
+      }
+
+      const estUnits = est != null ? BigInt(Math.floor(est * 1e18)) : BigInt(0);
+      const floor = estUnits > BigInt(0) ? withSlippage(estUnits, SLIPPAGE_PCT * 100) : BigInt(0);
+      const deadline = BigInt(Math.floor(Date.now() / 1000) + 600);
+      const call = buy
+        ? buildBuy({ token, amountInWei: amountWei, minTokensOut: floor, deadline })
+        : buildSell({ token, amountInTokens: amountWei, minEthOut: floor, deadline });
+
+      const sim = buy
+        ? await simulateBuy(call, w.address!, token, amountWei)
+        : await simulateSell(call, w.address!, token, amountWei);
       if (!sim.ok) {
-        setErr(
-          "This amount is more than the pool can fill right now — try a smaller one."
-        );
+        setErr("This amount is more than the pool can fill right now — try a smaller one.");
         setStatus("error");
         return;
       }
       if (!sim.floorBinds) {
         setErr(
-          "Refusing to send: at this size the pool stops enforcing the slippage floor, so the trade would be unprotected. Try a smaller amount."
+          "Refusing to send: at this size the slippage floor isn't binding, so the trade would be unprotected. Try a smaller amount."
         );
         setStatus("error");
         return;
@@ -410,50 +477,57 @@ function PonsSwapPanel({
     }
   };
 
+  const label = !w.connected
+    ? "Connect an EVM wallet"
+    : w.wrongChain
+    ? "Switch to Robinhood Chain"
+    : status === "sending"
+    ? "Confirm in your wallet…"
+    : buy
+    ? `Buy ${sym}`
+    : pending === "approve-token"
+    ? `Approve ${sym} (1 of 3)`
+    : pending === "approve-permit2"
+    ? "Approve the router (2 of 3)"
+    : `Sell ${sym}`;
+
   return (
     <>
-      <div className="text-[12px] text-faint mb-[6px]">Amount in {ETH}</div>
+      <div className="text-[12px] text-faint mb-[6px]">
+        Amount in {buy ? ETH : sym}
+      </div>
       <div className="flex items-center gap-2 border border-line-3 rounded-[10px] px-3 py-[10px] mb-[10px]">
         <input
           value={amt}
           onChange={(e) => setAmt(e.target.value)}
           inputMode="decimal"
           className="bg-transparent outline-none flex-1 font-mono text-[15px] text-ink"
-          aria-label={`Amount in ${ETH}`}
+          aria-label={`Amount in ${buy ? ETH : sym}`}
         />
-        <span className="font-mono text-[13px] text-faint">{ETH}</span>
+        <span className="font-mono text-[13px] text-faint">{buy ? ETH : sym}</span>
       </div>
       <div className="flex justify-between text-[12.5px] text-muted mb-[12px]">
         <span>You receive ≈</span>
         <span className="font-mono text-ink">
-          {estTokens == null ? "—" : `${estTokens.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${sym}`}
+          {est == null
+            ? "—"
+            : buy
+            ? `${est.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${sym}`
+            : `${est.toFixed(6)} ${ETH}`}
         </span>
       </div>
       <button
-        onClick={buyNow}
+        onClick={go}
         disabled={status === "sending"}
-        className="w-full font-display font-semibold text-[15px] py-[13px] rounded-[11px] bg-[oklch(0.55_0.15_150)] text-white hover:opacity-90 transition-opacity disabled:opacity-60"
+        className={`w-full font-display font-semibold text-[15px] py-[13px] rounded-[11px] text-white transition-opacity hover:opacity-90 disabled:opacity-60 ${
+          buy ? "bg-[oklch(0.55_0.15_150)]" : "bg-[oklch(0.55_0.17_25)]"
+        }`}
       >
-        {!w.connected
-          ? "Connect an EVM wallet"
-          : w.wrongChain
-          ? "Switch to Robinhood Chain"
-          : status === "sending"
-          ? "Confirm in your wallet…"
-          : `Buy ${sym}`}
+        {label}
       </button>
       <div className="text-[11.5px] text-faint leading-[1.5] mt-[10px]">
         Swaps in the Pons pool via Uniswap v3 · 1% pool fee · {SLIPPAGE_PCT}% max slippage.
-        Selling isn&apos;t wired in-app yet —{" "}
-        <a
-          href={chainInfo("hood").explorerAddress(token)}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="text-accent-text underline-offset-2 hover:underline"
-        >
-          use the pool directly ↗
-        </a>
-        .
+        {!buy && " Selling goes through Permit2, so the first sell needs two one-off approvals."}
       </div>
       {tx && (
         <a

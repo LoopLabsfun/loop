@@ -20,7 +20,7 @@
 // and simulated with eth_call before anything is signed. Sending lives in the
 // caller (the wallet), exactly like pons.ts.
 
-import { PONS_PAIR_TOKEN, PONS_POOL_FEE, PONS_UNIVERSAL_ROUTER } from "./pons";
+import { PONS_PAIR_TOKEN, PONS_PERMIT2, PONS_POOL_FEE, PONS_UNIVERSAL_ROUTER } from "./pons";
 import { HOOD_DEFAULT_RPC } from "./registry";
 
 /** `execute(bytes commands, bytes[] inputs, uint256 deadline)` — the payable
@@ -255,6 +255,127 @@ export async function simulateBuy(
     });
     const guard = await ethCall(control.data);
     return { ok: true, floorBinds: guard.reverted };
+  } catch {
+    return { ok: false, floorBinds: false };
+  }
+}
+
+// ── SELL: the Permit2 path ───────────────────────────────────────────────────
+//
+// A sell has the router PULL tokens from the user, and this router pulls through
+// Permit2 rather than a direct allowance. That makes selling a 3-step flow, and
+// there is no way around it: approving the router directly does nothing, because
+// the router never calls transferFrom itself.
+//
+//   1. token.approve(PERMIT2, max)          — once per token, ever
+//   2. PERMIT2.approve(token, router, ...)  — amount + expiry, per allowance
+//   3. router.execute(...)                  — the swap
+//
+// Steps 1 and 2 are skipped when the existing allowances already cover the
+// trade, so a repeat sell is usually a single transaction.
+
+export const ERC20_APPROVE_SELECTOR = "0x095ea7b3";
+export const PERMIT2_APPROVE_SELECTOR = "0x87517c45"; // approve(address,address,uint160,uint48)
+export const PERMIT2_ALLOWANCE_SELECTOR = "0x927da105"; // allowance(address,address,address)
+export const ERC20_ALLOWANCE_SELECTOR = "0xdd62ed3e";
+
+const MAX_UINT256 = (BigInt(1) << BigInt(256)) - BigInt(1);
+const MAX_UINT160 = (BigInt(1) << BigInt(160)) - BigInt(1);
+
+/** Step 1 — let Permit2 move this token on the user's behalf. */
+export function buildApproveePermit2(token: string): SwapCall {
+  return {
+    to: token,
+    data: ERC20_APPROVE_SELECTOR + addr(PONS_PERMIT2) + uint(MAX_UINT256),
+    value: BigInt(0),
+  };
+}
+
+/** Step 2 — inside Permit2, let the router spend `amount` until `expiration`. */
+export function buildPermit2Approve(token: string, expiration: number): SwapCall {
+  return {
+    to: PONS_PERMIT2,
+    data:
+      PERMIT2_APPROVE_SELECTOR +
+      addr(token) +
+      addr(PONS_UNIVERSAL_ROUTER) +
+      uint(MAX_UINT160) +
+      uint(expiration),
+    value: BigInt(0),
+  };
+}
+
+/** Which of the two approvals this sell still needs. */
+export async function readSellAllowances(
+  owner: string,
+  token: string,
+  amount: bigint,
+  rpcUrl = HOOD_DEFAULT_RPC
+): Promise<{ needsTokenApproval: boolean; needsPermit2Approval: boolean }> {
+  const call = async (to: string, data: string): Promise<string | null> => {
+    try {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        cache: "no-store",
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_call", params: [{ to, data }, "latest"] }),
+      });
+      const j = await res.json();
+      return typeof j?.result === "string" ? j.result : null;
+    } catch {
+      return null;
+    }
+  };
+  const erc20 = await call(token, ERC20_ALLOWANCE_SELECTOR + addr(owner) + addr(PONS_PERMIT2));
+  const p2 = await call(
+    PONS_PERMIT2,
+    PERMIT2_ALLOWANCE_SELECTOR + addr(owner) + addr(token) + addr(PONS_UNIVERSAL_ROUTER)
+  );
+  // Unreadable ⇒ assume the approval is needed. Asking for an approval that
+  // turns out to be redundant costs a click; skipping a needed one reverts.
+  const erc20Ok = erc20 ? BigInt(erc20) >= amount : false;
+  // Permit2 packs (amount uint160, expiration uint48, nonce uint48) — amount is
+  // the low word, expiration the next.
+  let p2Ok = false;
+  if (p2 && p2.length >= 2 + 64 * 2) {
+    const allowed = BigInt("0x" + p2.slice(2, 66));
+    const expiry = BigInt("0x" + p2.slice(66, 130));
+    p2Ok = allowed >= amount && expiry > BigInt(Math.floor(Date.now() / 1000));
+  }
+  return { needsTokenApproval: !erc20Ok, needsPermit2Approval: !p2Ok };
+}
+
+/** The same two-sided dry run the buy path uses, for a sell. */
+export async function simulateSell(
+  call: SwapCall,
+  from: string,
+  token: string,
+  amountInTokens: bigint,
+  rpcUrl = HOOD_DEFAULT_RPC
+): Promise<{ ok: boolean; floorBinds: boolean }> {
+  const ethCall = async (data: string): Promise<boolean> => {
+    const res = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "eth_call",
+        params: [{ from, to: call.to, data, value: "0x0" }, "latest"],
+      }),
+    });
+    return Boolean((await res.json())?.error);
+  };
+  try {
+    if (await ethCall(call.data)) return { ok: false, floorBinds: false };
+    const control = buildSell({
+      token,
+      amountInTokens,
+      minEthOut: BigInt("0xffffffffffffffffffffffffffffffff"),
+      deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
+    });
+    return { ok: true, floorBinds: await ethCall(control.data) };
   } catch {
     return { ok: false, floorBinds: false };
   }

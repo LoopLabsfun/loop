@@ -58,6 +58,16 @@ export const PONS_PAIR_TOKEN = "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73";
  */
 export const PONS_UNIVERSAL_ROUTER = "0x8876789976DECbFCbBbe364623C63652dB8C0904";
 
+/**
+ * Permit2 — the canonical CREATE2 deployment, identical on every chain. NOT
+ * discoverable via the router's PERMIT2() (this fork doesn't expose it) and NOT
+ * any of the three "Permit2" contracts Blockscout's search returns: none of
+ * those appear in the router's bytecode. Found by scanning the router's deployed
+ * code for each candidate — this address occurs 3 times, exactly like the WETH
+ * immutable beside it, and `allowance(owner,token,spender)` decodes against it.
+ */
+export const PONS_PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
+
 /** Pool fee tier for launch config 0 ("uniswap v3", poolFee 10000). Lives here
  *  rather than in pons-market.ts because the swap encoder is CLIENT code and
  *  pons-market is `server-only`; that file re-exports this one. */
