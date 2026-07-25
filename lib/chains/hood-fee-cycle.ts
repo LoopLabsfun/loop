@@ -36,6 +36,14 @@ export interface GasPolicy {
   floorWei: bigint;
   /** Top-ups aim for this native balance. */
   targetWei: bigint;
+  /**
+   * Native ETH the agent must already hold to send the top-up transaction
+   * ITSELF. Unwrapping WETH is an on-chain call, so it is paid in native ETH —
+   * an agent sitting at exactly 0 cannot buy its way out of being at 0, no
+   * matter how much WETH it holds. Measured on Hood: WETH.withdraw is ~50,574
+   * gas at ~0.082 gwei ≈ 0.0000041 ETH; this leaves ~5x headroom for gas spikes.
+   */
+  minGasWei: bigint;
 }
 
 /** ~7.3M gas for a collect at Hood's sub-gwei prices is well under 0.001 ETH;
@@ -43,6 +51,7 @@ export interface GasPolicy {
 export const DEFAULT_GAS_POLICY: GasPolicy = {
   floorWei: BigInt("2000000000000000"), // 0.002 ETH
   targetWei: BigInt("5000000000000000"), // 0.005 ETH
+  minGasWei: BigInt("20000000000000"), // 0.00002 ETH
 };
 
 /**
@@ -127,14 +136,24 @@ export function planFeeCycle(input: CycleInputs): CyclePlan {
   }
 
   const unwrapWei = planGasTopUp(input.nativeWei, input.wethWei, policy);
-  // A top-up itself costs gas. If the agent is under the floor AND has no WETH
-  // to unwrap, it cannot bootstrap out of this on its own — say so plainly
-  // rather than broadcasting a transaction that reverts for out-of-gas.
-  if (input.nativeWei < policy.floorWei && unwrapWei === BigInt(0)) {
+  // A top-up itself costs gas, and gas is paid in NATIVE ETH. Two ways to be
+  // stuck, and holding WETH only fixes one of them:
+  //   • nothing to unwrap        → no way to refill
+  //   • nothing to unwrap it WITH → the withdraw() tx can't be sent either
+  // The second case is the one that bites: an agent at exactly 0 native with a
+  // healthy WETH balance looks fundable but cannot broadcast anything. Caught
+  // here, in a rehearsal, rather than at midnight on the first real collect.
+  if (
+    input.nativeWei < policy.floorWei &&
+    (unwrapWei === BigInt(0) || input.nativeWei < policy.minGasWei)
+  ) {
     return {
       ...none,
       skip: "cannot-afford-gas",
-      reason: `agent holds ${input.nativeWei} wei native and no WETH to unwrap — it needs a one-off ETH float to start the loop`,
+      reason:
+        unwrapWei === BigInt(0)
+          ? `agent holds ${input.nativeWei} wei native and no WETH to unwrap — it needs a one-off ETH float to start the loop`
+          : `agent holds ${input.nativeWei} wei native — too little to pay for the WETH unwrap itself (needs ~${policy.minGasWei} wei). Send it a one-off ETH float to start the loop`,
     };
   }
 

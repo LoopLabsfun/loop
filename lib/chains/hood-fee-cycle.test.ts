@@ -53,7 +53,7 @@ describe("planGasTopUp", () => {
   });
 
   it("respects a custom policy", () => {
-    const p = { floorWei: eth(0.5), targetWei: eth(2) };
+    const p = { floorWei: eth(0.5), targetWei: eth(2), minGasWei: eth(0.00002) };
     expect(planGasTopUp(eth(0.1), eth(10), p)).toBe(eth(1.9));
   });
 });
@@ -140,5 +140,41 @@ describe("env gates", () => {
     // At 0.12 gwei a collect is ~0.0009 ETH; the floor must clear it comfortably.
     expect(DEFAULT_GAS_POLICY.floorWei).toBeGreaterThan(eth(0.0009));
     expect(DEFAULT_GAS_POLICY.targetWei).toBeGreaterThan(DEFAULT_GAS_POLICY.floorWei);
+  });
+});
+
+describe("planFeeCycle — bootstrap gas (found in the 2026-07-25 rehearsal)", () => {
+  // The live agent sat at EXACTLY 0 native ETH holding 0.00055 WETH. The old
+  // guard only fired when there was no WETH at all, so this planned a
+  // WETH.withdraw the agent could never pay for — gas is native, and 0 native
+  // means no transaction can be broadcast at all.
+  const accrued = {
+    isRecipient: true,
+    collectableWethWei: eth(0.05),
+    minCollectWei: eth(0.002),
+  };
+
+  it("stands down at zero native even when it holds WETH", () => {
+    const plan = planFeeCycle({ ...accrued, nativeWei: BigInt(0), wethWei: eth(0.00055) });
+    expect(plan.skip).toBe("cannot-afford-gas");
+    expect(plan.reason).toMatch(/unwrap itself|one-off ETH float/);
+  });
+
+  it("still reports the no-WETH case distinctly", () => {
+    const plan = planFeeCycle({ ...accrued, nativeWei: BigInt(0), wethWei: BigInt(0) });
+    expect(plan.skip).toBe("cannot-afford-gas");
+    expect(plan.reason).toMatch(/no WETH to unwrap/);
+  });
+
+  it("proceeds once it holds enough native to pay for the unwrap", () => {
+    const plan = planFeeCycle({ ...accrued, nativeWei: eth(0.0005), wethWei: eth(0.00055) });
+    expect(plan.skip).toBeNull();
+    expect(plan.unwrapWei > BigInt(0)).toBe(true);
+  });
+
+  it("needs no unwrap at all once the float is healthy", () => {
+    const plan = planFeeCycle({ ...accrued, nativeWei: eth(0.005), wethWei: eth(0.00055) });
+    expect(plan.skip).toBeNull();
+    expect(plan.unwrapWei).toBe(BigInt(0));
   });
 });
