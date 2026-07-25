@@ -29,8 +29,13 @@ export function HoodSwapCard({ project: p }: { project: Project }) {
   // swap route to it yet. Conflating the two is what made a launched token
   // announce "trading opens when the Hood launcher goes live" on its own page,
   // hours after it started trading.
-  const deployed = !!hoodLauncherAddress();
   const onPons = /pons/i.test(p.launchpad ?? "") && !!token;
+  // ...and it must be a token OUR launcher actually holds. NEXT_PUBLIC_HOOD_-
+  // LAUNCHER_ADDRESS being set says the contract exists, NOT that this token is
+  // on it. $LOOP launched on Pons while that env var was set, so production
+  // rendered a full "Amount in ETH" buy form that quoted the wrong contract —
+  // a Buy button that could only ever revert.
+  const deployed = !!hoodLauncherAddress() && !onPons;
 
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [payWith, setPayWith] = useState<"eth" | "sol">("eth");
