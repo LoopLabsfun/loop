@@ -86,12 +86,40 @@ const configPath = process.argv[2];
 const txFlag = (() => { const i = process.argv.indexOf("--tx"); return i > 0 ? process.argv[i + 1] : undefined; })();
 /** Rehearsal: run every preflight check, then stop before spending anything. */
 const dryRun = process.argv.includes("--dry-run");
+// Steps done BY HAND — so a resume finishes the launch instead of re-posting
+// what is already public. Earned the hard way on 2026-07-24: the script died at
+// the deploy step, the founder posted X + Telegram manually, and a naive resume
+// would have double-posted both to announce the same launch twice.
+const tweetUrlFlag = (() => { const i = process.argv.indexOf("--tweet-url"); return i > 0 ? process.argv[i + 1] : undefined; })();
+const doneFlag = (() => {
+  const i = process.argv.indexOf("--done");
+  return new Set((i > 0 ? process.argv[i + 1] ?? "" : "").split(",").map((s) => s.trim()).filter(Boolean));
+})();
 
 const step = (n: number | string, label: string) => console.log(`\n━━━ ${n}. ${label} ━━━`);
 const ok = (m: string) => console.log(`  ✅ ${m}`);
 const info = (m: string) => console.log(`  · ${m}`);
 const warn = (m: string) => console.log(`  ⚠️  ${m}`);
 const die: (m: string) => never = (m) => { console.error(`  ❌ ${m}`); process.exit(1); };
+
+/** Did the deploy actually land? Ask production for this mint's Hood market —
+ *  the CLI's exit code has lied before (deployed fine, then exited non-zero),
+ *  and what we care about is whether the page serves real data. Best-effort:
+ *  never throws, so a network blip can't take the launch down. */
+async function siteServesHoodMint(mint: string, tries = 6): Promise<boolean> {
+  const base = (process.env.NEXT_PUBLIC_SITE_URL || "https://looplabs.fun").replace(/\/$/, "");
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(`${base}/api/hood-market?mint=${encodeURIComponent(mint)}&p=loop&tf=1H`);
+      const j = (await r.json()) as { stats?: { priceUsd?: number } | null };
+      if (r.ok && j?.stats?.priceUsd) return true;
+    } catch {
+      /* keep waiting — the deploy may still be propagating */
+    }
+    await new Promise((s) => setTimeout(s, 20_000));
+  }
+  return false;
+}
 
 async function rpcCall(method: string, params: unknown[]): Promise<string> {
   const r = await fetch(RPC, { method: "POST", headers: { "content-type": "application/json" },
@@ -105,12 +133,30 @@ function pause(msg: string): Promise<void> {
 }
 
 (async () => {
-  if (!configPath || configPath.startsWith("--")) die("usage: hood-launch-day.ts <config.json> [--tx 0x…]");
+  if (!configPath || configPath.startsWith("--")) {
+    die(
+      "usage: hood-launch-day.ts <config.json> [--tx 0x…] [--dry-run]\n" +
+      "              [--tweet-url https://x.com/…] [--done site,x,telegram,discord]\n" +
+      "     --done marque les étapes déjà faites À LA MAIN (jamais re-postées).\n" +
+      "     ex. reprendre après un crash, X+TG postés à la main, il ne reste que Discord :\n" +
+      "       hood-launch-day.ts cfg.json --tweet-url https://x.com/… --done site,x,telegram"
+    );
+  }
   const cfg = JSON.parse(fs.readFileSync(configPath, "utf8")) as Config;
   const statePath = path.join(path.dirname(configPath), "hood-launch-day-state.json");
   const state: State = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, "utf8")) : {};
   const save = () => fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
   if (txFlag) state.txHash = txFlag;
+  // Seed steps already completed by hand before touching anything public.
+  if (tweetUrlFlag) { state.tweetUrl = tweetUrlFlag; save(); }
+  for (const [flag, mark] of [
+    ["site", () => { state.siteDone = true; }],
+    ["x", () => { if (!state.tweetUrl) die("--done x exige --tweet-url (les templates TG/Discord citent le tweet)."); }],
+    ["telegram", () => { state.telegramDone = true; }],
+    ["discord", () => { state.discordDone = true; }],
+  ] as const) {
+    if (doneFlag.has(flag)) { mark(); save(); info(`étape « ${flag} » marquée faite à la main — on ne la re-poste pas`); }
+  }
 
   // ── 1. PREFLIGHT ────────────────────────────────────────────────────────
   step(1, "PREFLIGHT");
@@ -301,14 +347,29 @@ function pause(msg: string): Promise<void> {
       if (e2) die(`upsert project_chains(loop,hood): ${e2.message}`);
       ok("déploiement hood enregistré dans project_chains (Pons) — /token?p=loop&chain=hood");
     } else info("déploiement hood déjà enregistré avec ce mint");
+    // NOTHING BELOW MAY ABORT THE LAUNCH.
+    //
+    // The token is already live on-chain and project_chains is written — the
+    // site reads the Hood mint from the DB, so the deploy is a nice-to-have,
+    // not a precondition. On 2026-07-24 the Vercel CLI exited non-zero AFTER
+    // deploying successfully; die() here killed steps 5-8, so the X thread and
+    // Telegram had to be posted by hand and Discord never went out at all.
+    // A cosmetic step must never cost us the announcement.
     spawnSync("vercel", ["env", "rm", "NEXT_PUBLIC_HOOD_LOOP_MINT", "production", "--yes"], { stdio: "ignore" });
     const add = spawnSync("vercel", ["env", "add", "NEXT_PUBLIC_HOOD_LOOP_MINT", "production"], { input: state.token!, encoding: "utf8" });
-    if (add.status !== 0) die(`vercel env add: ${add.stderr?.slice(-300)}`);
-    ok("NEXT_PUBLIC_HOOD_LOOP_MINT posée");
+    if (add.status !== 0) warn(`vercel env add a échoué (non bloquant): ${add.stderr?.slice(-200)}`);
+    else ok("NEXT_PUBLIC_HOOD_LOOP_MINT posée");
     info("déploiement prod (2-3 min)…");
     const dep = spawnSync("vercel", ["--prod", "--yes"], { encoding: "utf8" });
-    if (dep.status !== 0) die(`vercel --prod: ${(dep.stderr || dep.stdout)?.slice(-300)}`);
-    ok("prod déployée — /token?p=loop&chain=hood affiche le vrai marché Pons");
+    if (dep.status !== 0) {
+      warn(`vercel --prod a rendu ${dep.status} (non bloquant): ${(dep.stderr || dep.stdout)?.slice(-200)}`);
+      info("un push git déclenche déjà un deploy — on vérifie le site en direct plutôt que le code de sortie.");
+    }
+    // The CLI's exit code lies (it deployed, then failed). Ask the SITE instead:
+    // does the live token page serve this mint's market? That's the real check.
+    const live = await siteServesHoodMint(state.token!);
+    if (live) ok("prod vérifiée en direct — /token?p=loop&chain=hood sert le marché Pons");
+    else warn("le site ne sert pas encore le mint Hood — vérifie le deploy après l'annonce (non bloquant)");
     state.siteDone = true; save();
   }
 
