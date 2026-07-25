@@ -37,6 +37,27 @@ export const PONS_FACTORY = "0xA5aAb3F0c6EeadF30Ef1D3Eb997108E976351feB";
 export const PONS_LOCKER = "0x736D76699C26D0d966744cAe304C000d471f7F35";
 /** WETH on Robinhood Chain — the pair token every Pons launch quotes against. */
 export const PONS_PAIR_TOKEN = "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73";
+/**
+ * The router to use if/when we add in-app swapping — read off the `sender` of
+ * the $LOOP pool's own Swap logs, i.e. a contract that has demonstrably traded
+ * against a Pons pool. It is a UniversalRouter, so sells need Permit2 (a 2-step
+ * approval, not a single call).
+ *
+ * ⚠️ ROBINHOOD CHAIN HAS SEVERAL UNISWAP V3 DEPLOYMENTS, AND THEY DO NOT MIX.
+ * Blockscout's search surfaces two verified SwapRouter02s, two QuoterV2s and
+ * two *other* UniversalRouters — and every one of those reports a different
+ * factory (0xe519…433b / 0xbc4e…99bf) than the one Pons pools belong to
+ * (PONS_V3_FACTORY in pons-market.ts, confirmed via
+ * getPool(WETH, 0xe224…1db0, 10000) → the live $LOOP pool).
+ *
+ * A v3 pool address is derived CREATE2-style from factory + tokens + fee, so
+ * routing a Pons token through a mismatched deployment silently addresses a
+ * pool that isn't ours: a wrong quote at best, a revert or a trade against an
+ * empty pool at worst. Check `factory()` before trusting any periphery
+ * contract found by name.
+ */
+export const PONS_UNIVERSAL_ROUTER = "0x8876789976DECbFCbBbe364623C63652dB8C0904";
+
 /** The only enabled launch config / dex at the time of writing (both counts = 1). */
 export const PONS_LAUNCH_CONFIG_ID = 0;
 export const PONS_DEX_ID = 0;
