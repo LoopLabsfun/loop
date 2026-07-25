@@ -9,6 +9,8 @@ import { parseUnits, formatUnits } from "@/lib/chains/units";
 import type { Project } from "@/lib/types";
 import { shortAddr } from "@/lib/format";
 import { CrossChainBuyPanel } from "./CrossChainBuyPanel";
+import { buildBuy, withSlippage, simulateBuy } from "@/lib/chains/pons-swap";
+import { PONS_POOL_FEE } from "@/lib/chains/pons";
 
 // Buy/sell a Hood token on the HoodLauncher bonding curve via the injected EVM
 // wallet, PLUS a cross-chain "Buy with SOL" path (bridge SOL -> ETH on Hood,
@@ -148,20 +150,7 @@ export function HoodSwapCard({ project: p }: { project: Project }) {
       return (
         <div className="bg-surface border border-line-2 rounded-[16px] p-[18px]">
           {header}
-          <div className="text-[12.5px] text-muted leading-[1.5] mb-3">
-            {p.ticker} is <strong>live on Hood</strong> — trading in a Pons pool
-            right now. In-app {ETH} swaps are still being wired up; today you can
-            switch to <strong>Pay SOL</strong> above to bridge in, or trade the
-            pool directly on-chain.
-          </div>
-          <a
-            href={chainInfo("hood").explorerAddress(token)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="block text-center font-display font-semibold text-[15px] py-[13px] rounded-[11px] border border-line-3 bg-surface text-ink hover:border-line-hover transition-colors"
-          >
-            View {sym} on the explorer ↗
-          </a>
+          <PonsSwapPanel project={p} token={token!} sym={sym} hood={w} />
         </div>
       );
     }
@@ -297,5 +286,186 @@ export function HoodSwapCard({ project: p }: { project: Project }) {
         Trades on the Hood bonding curve · 1% of every trade funds the treasury
       </div>
     </div>
+  );
+}
+
+/**
+ * Buy a Pons token with native ETH, straight through the UniversalRouter that
+ * the pool's own Swap logs show trading against it (lib/chains/pons-swap).
+ *
+ * BUY ONLY, on purpose. A buy wraps the attached ETH inside the router and pays
+ * from there, so it is one transaction and needs no approval. A SELL has the
+ * router pull tokens from the user, which on this router goes through Permit2 —
+ * two approvals before the swap, against a Permit2 address this deployment
+ * doesn't expose via PERMIT2(). Shipping a half-verified sell is how you get
+ * another button that only reverts, so selling stays pointed at the explorer
+ * until that path is verified the same way this one was.
+ *
+ * The whole buy path was verified by eth_call simulation against the live pool
+ * before any of it shipped: minOut=0 succeeds, an impossible minOut reverts
+ * (proving the swap really executes and the floor binds), and a stale deadline
+ * reverts. A bisect on minOut put the true output within 1.01% of the
+ * price-derived estimate below — exactly the pool's 1% fee.
+ */
+function PonsSwapPanel({
+  project: p,
+  token,
+  sym,
+  hood: w,
+}: {
+  project: Project;
+  token: string;
+  sym: string;
+  hood: ReturnType<typeof useHoodWallet>;
+}) {
+  const [amt, setAmt] = useState("0.01");
+  const [status, setStatus] = useState<"idle" | "sending" | "done" | "error">("idle");
+  const [tx, setTx] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [priceNative, setPriceNative] = useState<number | null>(null);
+
+  // Price in ETH per token, from the same endpoint the chart uses.
+  useEffect(() => {
+    let off = false;
+    void (async () => {
+      try {
+        const r = await fetch(
+          `/api/hood-market?mint=${encodeURIComponent(token)}&p=${encodeURIComponent(p.key)}&tf=1H`
+        );
+        const j = await r.json();
+        if (!off) setPriceNative(j?.stats?.priceNative ?? null);
+      } catch {
+        /* estimate stays null — the on-chain floor still protects the trade */
+      }
+    })();
+    return () => {
+      off = true;
+    };
+  }, [token, p.key]);
+
+  const amountWei = parseUnits(amt || "", 18);
+  // Estimate only. The pool takes 1%, so net it out rather than showing a
+  // number the user can never actually receive.
+  const estTokens =
+    priceNative && amountWei && amountWei > BigInt(0)
+      ? (Number(amountWei) / 1e18 / priceNative) * (1 - PONS_POOL_FEE / 1_000_000)
+      : null;
+
+  const buyNow = async () => {
+    if (!w.connected) {
+      try {
+        await w.connect();
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Could not connect");
+      }
+      return;
+    }
+    if (w.wrongChain) {
+      await w.switchToHood().catch(() => {});
+      return;
+    }
+    if (!amountWei || amountWei <= BigInt(0)) return;
+    setStatus("sending");
+    setErr(null);
+    try {
+      // No estimate ⇒ no floor we can justify. Send minOut = 0 rather than
+      // inventing a bound: the user chose the ETH they're spending, and a
+      // fabricated floor would either revert constantly or protect nothing.
+      const est =
+        estTokens != null ? BigInt(Math.floor(estTokens * 1e18)) : BigInt(0);
+      const call = buildBuy({
+        token,
+        amountInWei: amountWei,
+        minTokensOut: est > BigInt(0) ? withSlippage(est, SLIPPAGE_PCT * 100) : BigInt(0),
+        deadline: BigInt(Math.floor(Date.now() / 1000) + 600),
+      });
+      // SIMULATE BEFORE SIGNING. This pool is thin, and past a certain size
+      // the swap stops enforcing amountOutMin — it stops reverting on an
+      // impossible floor, which means the slippage bound the user is relying on
+      // silently isn't binding. Sending real ETH into that is unacceptable, so
+      // the trade is only signed when eth_call says it succeeds AND that an
+      // impossible floor still reverts. Both conditions, every time.
+      const sim = await simulateBuy(call, w.address!, token, amountWei);
+      if (!sim.ok) {
+        setErr(
+          "This amount is more than the pool can fill right now — try a smaller one."
+        );
+        setStatus("error");
+        return;
+      }
+      if (!sim.floorBinds) {
+        setErr(
+          "Refusing to send: at this size the pool stops enforcing the slippage floor, so the trade would be unprotected. Try a smaller amount."
+        );
+        setStatus("error");
+        return;
+      }
+      const hash = await w.sendTx(call.to, call.data, call.value);
+      setTx(hash);
+      setStatus("done");
+    } catch (e) {
+      const m = e instanceof Error ? e.message : "Swap failed";
+      setErr(/reject|denied|cancel/i.test(m) ? "Transaction rejected." : m);
+      setStatus("error");
+    }
+  };
+
+  return (
+    <>
+      <div className="text-[12px] text-faint mb-[6px]">Amount in {ETH}</div>
+      <div className="flex items-center gap-2 border border-line-3 rounded-[10px] px-3 py-[10px] mb-[10px]">
+        <input
+          value={amt}
+          onChange={(e) => setAmt(e.target.value)}
+          inputMode="decimal"
+          className="bg-transparent outline-none flex-1 font-mono text-[15px] text-ink"
+          aria-label={`Amount in ${ETH}`}
+        />
+        <span className="font-mono text-[13px] text-faint">{ETH}</span>
+      </div>
+      <div className="flex justify-between text-[12.5px] text-muted mb-[12px]">
+        <span>You receive ≈</span>
+        <span className="font-mono text-ink">
+          {estTokens == null ? "—" : `${estTokens.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${sym}`}
+        </span>
+      </div>
+      <button
+        onClick={buyNow}
+        disabled={status === "sending"}
+        className="w-full font-display font-semibold text-[15px] py-[13px] rounded-[11px] bg-[oklch(0.55_0.15_150)] text-white hover:opacity-90 transition-opacity disabled:opacity-60"
+      >
+        {!w.connected
+          ? "Connect an EVM wallet"
+          : w.wrongChain
+          ? "Switch to Robinhood Chain"
+          : status === "sending"
+          ? "Confirm in your wallet…"
+          : `Buy ${sym}`}
+      </button>
+      <div className="text-[11.5px] text-faint leading-[1.5] mt-[10px]">
+        Swaps in the Pons pool via Uniswap v3 · 1% pool fee · {SLIPPAGE_PCT}% max slippage.
+        Selling isn&apos;t wired in-app yet —{" "}
+        <a
+          href={chainInfo("hood").explorerAddress(token)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-accent-text underline-offset-2 hover:underline"
+        >
+          use the pool directly ↗
+        </a>
+        .
+      </div>
+      {tx && (
+        <a
+          href={chainInfo("hood").explorerTx(tx)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="block text-center text-[12px] text-accent-text mt-[10px] underline-offset-2 hover:underline"
+        >
+          View transaction ↗
+        </a>
+      )}
+      {err && <div className="text-[12px] text-warn text-center mt-[10px]">{err}</div>}
+    </>
   );
 }

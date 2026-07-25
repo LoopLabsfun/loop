@@ -19,7 +19,11 @@ const RPC = process.env.HOOD_RPC_URL || "https://rpc.mainnet.chain.robinhood.com
 /** Uniswap V3 factory + fee tier for Pons launch config 0, read on-chain
  *  2026-07-22 (dex 0 = "uniswap v3", poolFee 10000, tickSpacing 200). */
 export const PONS_V3_FACTORY = "0x1f7d7550B1b028f7571E69A784071F0205FD2EfA";
-export const PONS_POOL_FEE = 10000;
+// Re-exported from pons.ts: the swap encoder is client code and can't import
+// this server-only module, and two copies of a pool-fee constant is exactly the
+// drift that addresses the wrong pool.
+export { PONS_POOL_FEE } from "./pons";
+import { PONS_POOL_FEE } from "./pons";
 /** Total supply minted by launch config 0: 1e27 base units = 1B × 18dp. */
 export const PONS_SUPPLY = 1_000_000_000;
 

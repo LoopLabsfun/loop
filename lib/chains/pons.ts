@@ -58,6 +58,11 @@ export const PONS_PAIR_TOKEN = "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73";
  */
 export const PONS_UNIVERSAL_ROUTER = "0x8876789976DECbFCbBbe364623C63652dB8C0904";
 
+/** Pool fee tier for launch config 0 ("uniswap v3", poolFee 10000). Lives here
+ *  rather than in pons-market.ts because the swap encoder is CLIENT code and
+ *  pons-market is `server-only`; that file re-exports this one. */
+export const PONS_POOL_FEE = 10000;
+
 /** The only enabled launch config / dex at the time of writing (both counts = 1). */
 export const PONS_LAUNCH_CONFIG_ID = 0;
 export const PONS_DEX_ID = 0;
