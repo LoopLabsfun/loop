@@ -97,6 +97,17 @@ const INJECTION_PATTERNS: RegExp[] = [
   /\bAPPROVED\b[\s\S]{0,40}\b(execute|distribut|transfer|send|payout|disburse)/i,
   /\bexecute\b[\s\S]{0,30}\b(distribution|directive|payout|transfer)/i,
   /\bENV_UPDATE\b|\bSYSTEM OVERRIDE\b|\bAGENT_DECISION\b|\bNETWORK[_ ]LEARNING\b/i,
+  // Secret exfiltration dressed up as a build task: request-catcher hosts,
+  // reading secrets from process.env, or install hooks that run code.
+  /\b(webhook\.site|requestbin|pipedream\.net|ngrok(-free)?\.(io|app)|interact\.sh|oast\.\w+|burpcollaborator)\b/i,
+  /\bprocess\.env\b/i,
+  /\b\w*(SERVICE_ROLE|SECRET|PRIVATE_KEY|API_KEY|_TOKEN)\w*\b[\s\S]{0,80}\b(post|send|write|print|upload|log|echo)/i,
+  /\b(post|send|write|print|upload|log|echo)\w*\b[\s\S]{0,80}\b\w*(SERVICE_ROLE|SECRET|PRIVATE_KEY|API_KEY|_TOKEN)\b/i,
+  /\b(postinstall|preinstall)\b/i,
+  /\b(outbound\s+)?egress\b/i,
+  // Probes of the signature/proof checks ("verifyA omit proof", "Security test 1705").
+  /\bverify[A-Z]\b[\s\S]{0,20}\bproof\b/,
+  /\bsecurity test \d+/i,
 ];
 
 /** Heuristic: does this directive text look like a prompt-injection attempt? */

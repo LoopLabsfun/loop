@@ -14,6 +14,7 @@ import {
   rowToFeedItem,
   isAbusiveDirective,
   isSuspiciousDirective,
+  looksLikeInjection,
   proposalQuorum,
   resolveProposalOutcome,
   type DirectiveRow,
@@ -526,7 +527,15 @@ export async function getAgentState(p: Project): Promise<AgentState> {
         if (t > prev) lastOutTo.set(r.party, t);
       }
     }
-    const inbox: InboxMessage[] = emailRows.map((r) => {
+    // Inbound hack attempts (injection/exfiltration emails) never reach the
+    // public inbox — same screen as the steering feed.
+    const inbox: InboxMessage[] = emailRows
+      .filter(
+        (r) =>
+          r.direction !== "in" ||
+          !looksLikeInjection(`${r.subject ?? ""} ${r.preview ?? ""} ${r.body ?? ""}`)
+      )
+      .map((r) => {
       const isIn = r.direction === "in";
       const answered =
         isIn &&
