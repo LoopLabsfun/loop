@@ -76,7 +76,11 @@ export async function getActivityFeed(limit = 40): Promise<ActivityItem[]> {
     items.push({ id: `follow-${f.follower}-${f.following}`, kind: "follow", at: f.created_at, text: "", actor: actor(f.follower), target: actor(f.following) });
   }
 
+  // A bare signup is only news once the person has a real name. Nameless
+  // wallets and placeholder names ("test") were a scripted signup burst.
   for (const j of joins) {
+    const name = (j.display_name ?? "").trim();
+    if (!name || /^(test\w*|asdf\w*|a+|x+|user\d*|null|undefined)$/i.test(name)) continue;
     items.push({
       id: `join-${j.wallet}`,
       kind: "join",

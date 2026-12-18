@@ -224,7 +224,7 @@ export async function getRecentCommitsDated(
   const token = process.env.GITHUB_TOKEN;
   try {
     const res = await fetch(
-      `https://api.github.com/repos/${owner}/${name}/commits?per_page=${n}`,
+      `https://api.github.com/repos/${owner}/${name}/commits?per_page=${n + 6}`,
       {
         headers: {
           Accept: "application/vnd.github+json",
@@ -249,6 +249,15 @@ export async function getRecentCommitsDated(
   } catch {
     return [];
   }
+}
+
+// Security fixes are not public build log material: they point readers at the
+// attack they close. The UI hides them; the repo history keeps them.
+const PRIVATE_COMMIT =
+  /\b(exfiltrat\w*|injection|hack\w*|attack\w*|spam|abuse|moderat\w*|security)\b/i;
+
+export function isPrivateCommit(msg: string): boolean {
+  return PRIVATE_COMMIT.test(msg);
 }
 
 export async function getRecentCommits(
@@ -283,7 +292,9 @@ export async function getRecentCommits(
       .map((c) => ({
         hash: c.sha!.slice(0, 7),
         msg: c.commit!.message!.split("\n")[0],
-      }));
+      }))
+      .filter((c) => !isPrivateCommit(c.msg))
+      .slice(0, n);
   } catch {
     return [];
   }
