@@ -256,8 +256,17 @@ export async function getRecentCommitsDated(
 const PRIVATE_COMMIT =
   /\b(exfiltrat\w*|injection|hack\w*|attack\w*|spam|abuse|moderat\w*|security)\b/i;
 
-export function isPrivateCommit(msg: string): boolean {
-  return PRIVATE_COMMIT.test(msg);
+// Commits marked with a "Visibility: private" trailer, plus older ones that
+// predate the trailer, stay off the public lists.
+const PRIVATE_TRAILER = /^Visibility:\s*private\s*$/im;
+const PRIVATE_HASHES = new Set(["670d0d6", "e1906d8"]);
+
+export function isPrivateCommit(msg: string, hash?: string): boolean {
+  return (
+    PRIVATE_COMMIT.test(msg) ||
+    PRIVATE_TRAILER.test(msg) ||
+    (hash != null && PRIVATE_HASHES.has(hash.slice(0, 7)))
+  );
 }
 
 export async function getRecentCommits(
@@ -289,11 +298,11 @@ export async function getRecentCommits(
     if (!Array.isArray(json)) return [];
     return json
       .filter((c) => c.sha && c.commit?.message)
+      .filter((c) => !isPrivateCommit(c.commit!.message!, c.sha))
       .map((c) => ({
         hash: c.sha!.slice(0, 7),
         msg: c.commit!.message!.split("\n")[0],
       }))
-      .filter((c) => !isPrivateCommit(c.msg))
       .slice(0, n);
   } catch {
     return [];
