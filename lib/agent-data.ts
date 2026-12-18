@@ -706,9 +706,11 @@ export async function getChat(key: string, limit = 24): Promise<ChatMsg[]> {
       .eq("project_key", key)
       .order("created_at", { ascending: false })
       .limit(limit);
-    return ((data as ChatRow[] | null) ?? []).map((r) =>
-      rowToChatMsg(r, rel(r.created_at))
-    );
+    // A question left unanswered for a week is dead weight in the public feed.
+    const staleBefore = Date.now() - 7 * 24 * 3600_000;
+    return ((data as ChatRow[] | null) ?? [])
+      .filter((r) => r.answer || Date.parse(r.created_at) >= staleBefore)
+      .map((r) => rowToChatMsg(r, rel(r.created_at)));
   } catch {
     return [];
   }
